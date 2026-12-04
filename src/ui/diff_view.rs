@@ -8,7 +8,7 @@ use crate::highlight;
 use crate::theme;
 use crate::ui::editor_view;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::{OpenTab, RepoUiState, TabMode, UiCommand};
+use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand};
 use crate::worker::GitActionKind;
 
 #[allow(clippy::too_many_arguments)]
@@ -205,6 +205,7 @@ fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiC
                     for (key, desc) in [
                         ("Ctrl+R", "Refresh all repositories"),
                         ("Ctrl+W", "Close active tab"),
+                        ("Ctrl+Shift+W", "Close all tabs (right-click a tab for more)"),
                         ("Ctrl+S", "Save quick-edit buffer"),
                         ("Ctrl+F", "Find inside active diff"),
                         ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
@@ -281,6 +282,9 @@ fn show_tab_bar(
                                         if label_resp.middle_clicked() {
                                             commands.push(UiCommand::CloseTab(idx));
                                         }
+                                        label_resp.context_menu(|ui| {
+                                            tab_context_menu(ui, idx, tabs.len(), commands);
+                                        });
                                         if icons::glyph_button(
                                             ui,
                                             Glyph::Close,
@@ -310,6 +314,28 @@ fn show_tab_bar(
                     });
                 });
         });
+}
+
+fn tab_context_menu(ui: &mut Ui, idx: usize, tab_count: usize, commands: &mut Vec<UiCommand>) {
+    let items = [
+        ("Close", "Ctrl+W", true, UiCommand::CloseTab(idx)),
+        ("Close Others", "", tab_count > 1, UiCommand::CloseTabs(TabScope::Others(idx))),
+        (
+            "Close to the Right",
+            "",
+            idx + 1 < tab_count,
+            UiCommand::CloseTabs(TabScope::ToTheRight(idx)),
+        ),
+        ("Close Saved", "", true, UiCommand::CloseTabs(TabScope::Saved)),
+        ("Close All", "Ctrl+Shift+W", true, UiCommand::CloseTabs(TabScope::All)),
+    ];
+    for (label, shortcut, enabled, command) in items {
+        let button = egui::Button::new(label).shortcut_text(shortcut);
+        if ui.add_enabled(enabled, button).clicked() {
+            commands.push(command);
+            ui.close();
+        }
+    }
 }
 
 fn show_tab_subheader(

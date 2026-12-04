@@ -125,6 +125,59 @@ pub fn show_modals(
                 close = true;
             }
         }
+        ModalState::ConfirmCloseTabs { tab_ids } => {
+            let ids = tab_ids.clone();
+            let resp = Modal::new(Id::unique("confirm_close_tabs_modal")).show(ctx, |ui| {
+                ui.set_min_width(400.0);
+                ui.label(
+                    RichText::new("Unsaved Changes")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} tab(s) have unsaved edits. Save them before closing?",
+                        ids.len()
+                    ))
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Discard Edits").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::STATUS_DELETED),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::ForceCloseTabIds(ids.clone()));
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save All & Close").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::SaveAndCloseTabIds(ids.clone()));
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
         ModalState::ConfirmCloseWorkspace {
             target,
             dirty_count,

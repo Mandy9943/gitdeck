@@ -69,7 +69,10 @@ pub enum UiCommand {
     OpenCreateBranchModal(PathBuf),
     SelectTab(usize),
     CloseTab(usize),
+    CloseTabs(TabScope),
     ForceCloseTab(usize),
+    ForceCloseTabIds(Vec<u64>),
+    SaveAndCloseTabIds(Vec<u64>),
     SaveTab(usize),
     SaveAndCloseTab(usize),
     SaveAllAndOpenWorkspace(PathBuf),
@@ -326,6 +329,15 @@ impl OpenTab {
     }
 }
 
+/// Which tabs a bulk close acts on, relative to the tab it was requested from.
+#[derive(Debug, Clone, Copy)]
+pub enum TabScope {
+    All,
+    Others(usize),
+    ToTheRight(usize),
+    Saved,
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     ConfirmDiscard {
@@ -341,6 +353,9 @@ pub enum ModalState {
     ConfirmCloseWorkspace {
         target: PathBuf,
         dirty_count: usize,
+    },
+    ConfirmCloseTabs {
+        tab_ids: Vec<u64>,
     },
     CreateBranch {
         repo_root: PathBuf,

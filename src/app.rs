@@ -15,7 +15,8 @@ use crate::ui::modals;
 use crate::ui::sidebar;
 use crate::ui::toolbar;
 use crate::ui::{
-    CommitFilesState, EditorBuffer, ModalState, OpenTab, RepoUiState, TabMode, Toast, UiCommand,
+    CommitFilesState, EditorBuffer, ModalState, OpenTab, RepoUiState, TabMode, TabScope, Toast,
+    UiCommand,
 };
 use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, WorkspaceWatcher};
 
@@ -191,16 +192,13 @@ impl GitDeckApp {
 
         // Whatever is left in `previous` is gone from disk. Its tabs can no longer load;
         // only the ones with unsaved edits stay, so that work is not thrown away.
-        for removed in previous {
-            let mut idx = self.tabs.len();
-            while idx > 0 {
-                idx -= 1;
-                let tab = &self.tabs[idx];
-                if tab.repo_root == removed.entry.root && !tab.is_dirty() {
-                    self.force_close_tab(idx);
-                }
-            }
-        }
+        let orphaned: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.is_dirty() && previous.iter().any(|r| r.entry.root == tab.repo_root))
+            .map(|tab| tab.id)
+            .collect();
+        self.force_close_tab_ids(&orphaned);
 
         let active_still_listed = self
             .active_repo_root
@@ -756,8 +754,27 @@ impl GitDeckApp {
                         }
                     }
                 }
+                UiCommand::CloseTabs(scope) => {
+                    self.close_tabs(scope);
+                }
                 UiCommand::ForceCloseTab(idx) => {
                     self.force_close_tab(idx);
+                }
+                UiCommand::ForceCloseTabIds(ids) => {
+                    self.force_close_tab_ids(&ids);
+                }
+                UiCommand::SaveAndCloseTabIds(ids) => {
+                    // A tab that fails to save stays open; save_tab already showed why.
+                    let saved: Vec<u64> = ids
+                        .into_iter()
+                        .filter(|id| {
+                            self.tabs
+                                .iter()
+                                .position(|t| t.id == *id)
+                                .is_some_and(|idx| self.save_tab(idx))
+                        })
+                        .collect();
+                    self.force_close_tab_ids(&saved);
                 }
                 UiCommand::SaveTab(idx) => {
                     self.save_tab(idx);
@@ -801,6 +818,52 @@ impl GitDeckApp {
 
         if need_watcher_sync {
             self.sync_watcher(ctx);
+        }
+    }
+
+    /// Closes the tabs in `scope` that have no unsaved edits right away, then asks
+    /// about the ones that do.
+    fn close_tabs(&mut self, scope: TabScope) {
+        let mut clean: Vec<u64> = Vec::new();
+        let mut dirty: Vec<u64> = Vec::new();
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let in_scope = match scope {
+                TabScope::All => true,
+                TabScope::Others(keep) => idx != keep,
+                TabScope::ToTheRight(from) => idx > from,
+                TabScope::Saved => !tab.is_dirty(),
+            };
+            if !in_scope {
+                continue;
+            }
+            if tab.is_dirty() {
+                dirty.push(tab.id);
+            } else {
+                clean.push(tab.id);
+            }
+        }
+
+        let kept_id = match scope {
+            TabScope::Others(keep) => self.tabs.get(keep).map(|t| t.id),
+            _ => None,
+        };
+        self.force_close_tab_ids(&clean);
+        if let Some(id) = kept_id {
+            self.active_tab = self.tabs.iter().position(|t| t.id == id);
+        }
+
+        if !dirty.is_empty() {
+            self.modal = Some(ModalState::ConfirmCloseTabs { tab_ids: dirty });
+        }
+    }
+
+    fn force_close_tab_ids(&mut self, ids: &[u64]) {
+        let mut idx = self.tabs.len();
+        while idx > 0 {
+            idx -= 1;
+            if ids.contains(&self.tabs[idx].id) {
+                self.force_close_tab(idx);
+            }
         }
     }
 
@@ -943,10 +1006,14 @@ impl GitDeckApp {
             return;
         }
 
-        let (ctrl_r, ctrl_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
+        let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
+            // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.
+            let ctrl_any_w =
+                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::W);
             (
                 i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::R),
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::W),
+                ctrl_any_w && !i.modifiers.shift,
+                ctrl_any_w && i.modifiers.shift,
                 i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::S),
                 i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::F),
                 i.modifiers.matches_logically(Modifiers::ALT) && i.key_pressed(Key::ArrowDown),
@@ -961,6 +1028,9 @@ impl GitDeckApp {
             && let Some(idx) = self.active_tab
         {
             commands.push(UiCommand::CloseTab(idx));
+        }
+        if ctrl_shift_w && !self.tabs.is_empty() {
+            commands.push(UiCommand::CloseTabs(TabScope::All));
         }
         if ctrl_s
             && let Some(idx) = self.active_tab
