@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Context};
-use notify::event::CreateKind;
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::git::{
@@ -20,6 +20,8 @@ const WORKER_THREADS: usize = 4;
 const MAX_DISCOVERY_DEPTH: usize = 4;
 const MAX_WATCHED_DIRS: usize = 2000;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(350);
+const MAX_WORKSPACE_WATCHED_DIRS: usize = 1024;
+const WORKSPACE_RESCAN_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone)]
 pub enum GitActionKind {
@@ -703,6 +705,231 @@ fn run_debounce_loop(
                 let _ = evt_tx.send(WorkerEvent::RepoFsChanged(repo));
             }
             ctx.request_repaint();
+        }
+    }
+}
+
+/// Watches the workspace layout (not file contents) so repositories created, cloned,
+/// moved or deleted while the app is open show up without reopening the folder.
+pub struct WorkspaceWatcher {
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
+    _rescanner: Option<thread::JoinHandle<()>>,
+    watching: Option<(PathBuf, u64)>,
+}
+
+impl WorkspaceWatcher {
+    pub fn empty() -> Self {
+        Self {
+            watcher: None,
+            _rescanner: None,
+            watching: None,
+        }
+    }
+
+    /// `known_repos` is what the app currently shows; the watcher only reports when a
+    /// rescan differs from it. Calling this again for the same workspace is a no-op.
+    pub fn start(
+        &mut self,
+        root: PathBuf,
+        generation: u64,
+        known_repos: Vec<PathBuf>,
+        evt_tx: mpsc::Sender<WorkerEvent>,
+        ctx: Context,
+    ) {
+        let target = (root, generation);
+        if self.watcher.is_some() && self.watching.as_ref() == Some(&target) {
+            return;
+        }
+        // Drop the previous watcher first so its channel closes and the old thread exits.
+        *self = Self::empty();
+
+        let (fs_tx, fs_rx) = mpsc::channel::<notify::Result<notify::Event>>();
+        let Ok(watcher) = notify::recommended_watcher(fs_tx) else {
+            return;
+        };
+        let watcher_arc = Arc::new(Mutex::new(watcher));
+        let watcher_weak = Arc::downgrade(&watcher_arc);
+        let (root, generation) = target.clone();
+        let handle = thread::Builder::new()
+            .name("gitdeck-workspace-watcher".to_owned())
+            .spawn(move || {
+                run_workspace_rescan_loop(
+                    fs_rx,
+                    watcher_weak,
+                    root,
+                    generation,
+                    known_repos,
+                    evt_tx,
+                    ctx,
+                );
+            })
+            .ok();
+
+        self.watcher = Some(watcher_arc);
+        self._rescanner = handle;
+        self.watching = Some(target);
+    }
+}
+
+fn is_layout_event(event: &notify::Event, known_repos: &[PathBuf]) -> bool {
+    let touches_git_marker = event
+        .paths
+        .iter()
+        .any(|path| path.file_name().is_some_and(|name| name == ".git"));
+    match event.kind {
+        // A worktree's `.git` is a plain file; no other plain file changes the layout.
+        EventKind::Create(CreateKind::File) | EventKind::Remove(RemoveKind::File) => {
+            touches_git_marker
+        }
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+            // Inside a repo root everything but `.git` is ordinary working-tree churn.
+            touches_git_marker
+                || event.paths.iter().any(|path| {
+                    !path
+                        .parent()
+                        .is_some_and(|parent| known_repos.iter().any(|repo| repo == parent))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether a directory that was not watched before is watched now.
+fn sync_layout_watches(
+    watcher: &mut RecommendedWatcher,
+    scan: &discovery::WorkspaceScan,
+    watched: &mut HashSet<PathBuf>,
+) -> bool {
+    let wanted: HashSet<&PathBuf> = scan
+        .containers
+        .iter()
+        .chain(&scan.repos)
+        .take(MAX_WORKSPACE_WATCHED_DIRS)
+        .collect();
+
+    for stale in watched.iter().filter(|dir| !wanted.contains(dir)) {
+        let _ = watcher.unwatch(stale);
+    }
+    let previous = std::mem::take(watched);
+    let mut watching_new_dir = false;
+    // Re-register every directory, not only the new ones: one deleted and recreated
+    // between two rescans keeps its path but has lost its OS-level watch.
+    for dir in wanted {
+        if watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+            watching_new_dir |= !previous.contains(dir);
+            watched.insert(dir.clone());
+        }
+    }
+    watching_new_dir
+}
+
+fn run_workspace_rescan_loop(
+    fs_rx: mpsc::Receiver<notify::Result<notify::Event>>,
+    watcher_weak: Weak<Mutex<RecommendedWatcher>>,
+    root: PathBuf,
+    generation: u64,
+    mut known_repos: Vec<PathBuf>,
+    evt_tx: mpsc::Sender<WorkerEvent>,
+    ctx: Context,
+) {
+    let mut watched: HashSet<PathBuf> = HashSet::new();
+    // The first pass runs right away: it registers the watches and catches anything
+    // that changed between the app's own discovery and this thread starting.
+    let mut rescan_at = Some(Instant::now());
+
+    loop {
+        let msg = match rescan_at {
+            None => match fs_rx.recv() {
+                Ok(ev) => Some(ev),
+                Err(_) => break,
+            },
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                match fs_rx.recv_timeout(wait) {
+                    Ok(ev) => Some(ev),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
+
+        // The deadline is not pushed back by later events, so constant churn cannot starve the rescan.
+        let needs_rescan = match &msg {
+            Some(Ok(event)) => is_layout_event(event, &known_repos),
+            // A watcher error (e.g. the kernel queue overflowed) means events were lost.
+            Some(Err(_)) => true,
+            None => false,
+        };
+        if needs_rescan && rescan_at.is_none() {
+            rescan_at = Some(Instant::now() + WORKSPACE_RESCAN_DELAY);
+        }
+
+        if rescan_at.is_some_and(|deadline| deadline <= Instant::now()) {
+            rescan_at = None;
+            let scan = discovery::scan_workspace(&root, MAX_DISCOVERY_DEPTH);
+            let Some(watcher_arc) = watcher_weak.upgrade() else {
+                break;
+            };
+            if let Ok(mut watcher) = watcher_arc.lock()
+                && sync_layout_watches(&mut watcher, &scan, &mut watched)
+            {
+                // A repo created in a directory between its scan and its watch raised no
+                // event, so look once more now that the watch is in place.
+                rescan_at = Some(Instant::now() + WORKSPACE_RESCAN_DELAY);
+            }
+            // A missing root would report every repo as gone; keep the list until it is back.
+            if root.is_dir() && scan.repos != known_repos {
+                known_repos = scan.repos.clone();
+                let discovered = WorkerEvent::ReposDiscovered {
+                    generation,
+                    root: root.clone(),
+                    repos: scan.repos,
+                };
+                if evt_tx.send(discovered).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_watcher_reports_repo_created_after_start() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("gitdeck_wswatch_{}_{nanos}", std::process::id()));
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut watcher = WorkspaceWatcher::empty();
+        watcher.start(root.clone(), 7, Vec::new(), evt_tx, Context::default());
+
+        // Wait out the first pass and its follow-up rescan, so the repo is found through
+        // a filesystem event and not by one of those scans.
+        thread::sleep(WORKSPACE_RESCAN_DELAY + Duration::from_millis(400));
+        fs::create_dir_all(project.join(".git")).unwrap();
+
+        let event = evt_rx.recv_timeout(Duration::from_secs(5));
+        let _ = fs::remove_dir_all(&root);
+
+        match event {
+            Ok(WorkerEvent::ReposDiscovered {
+                generation, repos, ..
+            }) => {
+                assert_eq!(generation, 7);
+                assert_eq!(repos, vec![project]);
+            }
+            other => panic!("expected ReposDiscovered, got {other:?}"),
         }
     }
 }

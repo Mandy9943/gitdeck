@@ -32,15 +32,26 @@ fn has_git_marker(dir: &Path) -> bool {
     fs::symlink_metadata(&marker).is_ok()
 }
 
+pub struct WorkspaceScan {
+    pub repos: Vec<PathBuf>,
+    /// Non-repo directories visited, in BFS order. A new repo can only show up inside one of them.
+    pub containers: Vec<PathBuf>,
+}
+
 /// Discovers Git repositories under `root` up to `max_depth` directory levels.
 /// When a directory contains `.git` (dir or file), it is recorded and its subtree
 /// is not descended into further.
 pub fn discover_repos(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+    scan_workspace(root, max_depth).repos
+}
+
+pub fn scan_workspace(root: &Path, max_depth: usize) -> WorkspaceScan {
+    let mut repos = Vec::new();
+    let mut containers = Vec::new();
     if !root.is_dir() {
-        return Vec::new();
+        return WorkspaceScan { repos, containers };
     }
 
-    let mut repos = Vec::new();
     let mut queue = VecDeque::new();
     queue.push_back((root.to_path_buf(), 0usize));
 
@@ -49,6 +60,7 @@ pub fn discover_repos(root: &Path, max_depth: usize) -> Vec<PathBuf> {
             repos.push(dir);
             continue;
         }
+        containers.push(dir.clone());
 
         if depth >= max_depth {
             continue;
@@ -81,7 +93,7 @@ pub fn discover_repos(root: &Path, max_depth: usize) -> Vec<PathBuf> {
         let rel_b = b.strip_prefix(root).unwrap_or(b);
         rel_a.cmp(rel_b)
     });
-    repos
+    WorkspaceScan { repos, containers }
 }
 
 #[cfg(test)]
@@ -121,8 +133,9 @@ mod tests {
         fs::create_dir_all(ignored_nm.join(".git")).unwrap();
         fs::create_dir_all(ignored_target.join(".git")).unwrap();
 
-        let found = discover_repos(&root, 4);
-        assert_eq!(found, vec![repo_b, repo_a, worktree_c]);
+        let scan = scan_workspace(&root, 4);
+        assert_eq!(scan.repos, vec![repo_b, repo_a, worktree_c]);
+        assert_eq!(scan.containers, vec![root.clone(), root.join("nested")]);
 
         let _ = fs::remove_dir_all(&root);
     }

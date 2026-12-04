@@ -17,7 +17,7 @@ use crate::ui::toolbar;
 use crate::ui::{
     CommitFilesState, EditorBuffer, ModalState, OpenTab, RepoUiState, TabMode, Toast, UiCommand,
 };
-use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest};
+use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, WorkspaceWatcher};
 
 const MAX_CACHED_COMMIT_FILES: usize = 64;
 
@@ -40,6 +40,7 @@ pub struct GitDeckApp {
     toast: Option<Toast>,
     worker: WorkerHandle,
     watcher: RepoWatcher,
+    workspace_watcher: WorkspaceWatcher,
     was_focused: bool,
     last_focus_refresh: Instant,
     layout_dirty: bool,
@@ -76,6 +77,7 @@ impl GitDeckApp {
             toast: None,
             worker,
             watcher: RepoWatcher::empty(),
+            workspace_watcher: WorkspaceWatcher::empty(),
             was_focused: true,
             last_focus_refresh: Instant::now(),
             layout_dirty: false,
@@ -122,6 +124,7 @@ impl GitDeckApp {
         self.active_tab = None;
         self.discovering = true;
         self.watcher = RepoWatcher::empty();
+        self.workspace_watcher = WorkspaceWatcher::empty();
 
         self.config.record_workspace(&canonical);
         self.config.save();
@@ -130,6 +133,90 @@ impl GitDeckApp {
             generation: self.generation,
             root: canonical,
         });
+    }
+
+    fn new_repo_state(&self, workspace: &Path, path: PathBuf) -> RepoUiState {
+        let rel = path
+            .strip_prefix(workspace)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ".".to_owned());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo")
+            .to_owned();
+        let enabled = self.config.is_repo_enabled(workspace, &rel);
+        RepoUiState::new(RepoEntry {
+            id: RepoId(0),
+            name,
+            root: path,
+            rel_path: rel,
+            enabled,
+            status: Default::default(),
+            loading: enabled,
+            error: None,
+        })
+    }
+
+    /// Rebuilds the repo list from a discovery result. Repos that are still there keep
+    /// their loaded state, so a live rediscovery does not reset the sidebar.
+    fn apply_discovered_repos(&mut self, workspace: &Path, paths: Vec<PathBuf>) {
+        let mut previous = std::mem::take(&mut self.repos);
+        let mut added: Vec<PathBuf> = Vec::new();
+
+        for (idx, path) in paths.into_iter().enumerate() {
+            let kept = previous
+                .iter()
+                .position(|r| r.entry.root == path)
+                .map(|pos| previous.swap_remove(pos));
+            let mut repo = match kept {
+                Some(repo) => repo,
+                None => {
+                    let repo = self.new_repo_state(workspace, path);
+                    if repo.entry.enabled {
+                        added.push(repo.entry.root.clone());
+                    }
+                    repo
+                }
+            };
+            repo.entry.id = RepoId(idx);
+            self.repos.push(repo);
+        }
+
+        for repo_root in added {
+            self.refresh_repo_status(&repo_root);
+        }
+
+        // Whatever is left in `previous` is gone from disk. Its tabs can no longer load;
+        // only the ones with unsaved edits stay, so that work is not thrown away.
+        for removed in previous {
+            let mut idx = self.tabs.len();
+            while idx > 0 {
+                idx -= 1;
+                let tab = &self.tabs[idx];
+                if tab.repo_root == removed.entry.root && !tab.is_dirty() {
+                    self.force_close_tab(idx);
+                }
+            }
+        }
+
+        let active_still_listed = self
+            .active_repo_root
+            .as_ref()
+            .is_some_and(|active| self.repos.iter().any(|r| &r.entry.root == active));
+        if !active_still_listed {
+            self.active_repo_root = self
+                .repos
+                .iter()
+                .find(|r| r.entry.enabled)
+                .or_else(|| self.repos.first())
+                .map(|r| r.entry.root.clone());
+            if let Some(active) = self.active_repo_root.clone() {
+                self.request_log(&active, false);
+            }
+        }
     }
 
     fn sync_watcher(&mut self, ctx: &egui::Context) {
@@ -249,57 +336,14 @@ impl GitDeckApp {
                         continue;
                     }
                     self.discovering = false;
-                    self.repos = repos
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, path)| {
-                            let rel = path
-                                .strip_prefix(&root)
-                                .ok()
-                                .and_then(|p| {
-                                    let s = p.to_string_lossy().into_owned();
-                                    if s.is_empty() { None } else { Some(s) }
-                                })
-                                .unwrap_or_else(|| ".".to_owned());
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("repo")
-                                .to_owned();
-                            let enabled = self.config.is_repo_enabled(&root, &rel);
-                            RepoUiState::new(RepoEntry {
-                                id: RepoId(idx),
-                                name,
-                                root: path,
-                                rel_path: rel,
-                                enabled,
-                                status: Default::default(),
-                                loading: enabled,
-                                error: None,
-                            })
-                        })
-                        .collect();
-
-                    self.active_repo_root = self
-                        .repos
-                        .iter()
-                        .find(|r| r.entry.enabled)
-                        .or_else(|| self.repos.first())
-                        .map(|r| r.entry.root.clone());
-
-                    let enabled_roots: Vec<PathBuf> = self
-                        .repos
-                        .iter()
-                        .filter(|r| r.entry.enabled)
-                        .map(|r| r.entry.root.clone())
-                        .collect();
-                    for root_path in enabled_roots {
-                        self.refresh_repo_status(&root_path);
-                    }
-
-                    if let Some(active) = self.active_repo_root.clone() {
-                        self.request_log(&active, false);
-                    }
+                    self.workspace_watcher.start(
+                        root.clone(),
+                        generation,
+                        repos.clone(),
+                        self.worker.event_sender(),
+                        ctx.clone(),
+                    );
+                    self.apply_discovered_repos(&root, repos);
                     need_watcher_sync = true;
                 }
                 WorkerEvent::RepoStatusLoaded {
