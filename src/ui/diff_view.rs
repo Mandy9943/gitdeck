@@ -1,0 +1,920 @@
+use egui::{
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Painter, Rect,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
+};
+
+use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow};
+use crate::highlight;
+use crate::theme;
+use crate::ui::editor_view;
+use crate::ui::icons::{self, Glyph};
+use crate::ui::{OpenTab, RepoUiState, TabMode, UiCommand};
+use crate::worker::GitActionKind;
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_central_area(
+    ui: &mut Ui,
+    tabs: &mut [OpenTab],
+    active_tab: Option<usize>,
+    repos: &[RepoUiState],
+    split_diff: bool,
+    font_size: f32,
+    h_scroll: &mut f32,
+    commands: &mut Vec<UiCommand>,
+) {
+    let central_frame = Frame::NONE.fill(theme::BG_EDITOR).inner_margin(Margin::ZERO);
+    egui::CentralPanel::default()
+        .frame(central_frame)
+        .show(ui, |ui| {
+            if tabs.is_empty() {
+                show_welcome_state(ui, repos, commands);
+                return;
+            }
+
+            // 1) Tab Bar
+            show_tab_bar(ui, tabs, active_tab, commands);
+
+            let Some(idx) = active_tab.filter(|&i| i < tabs.len()) else {
+                return;
+            };
+
+            let tab = &mut tabs[idx];
+
+            // 2) Sub-header / breadcrumb + actions
+            show_tab_subheader(ui, idx, tab, split_diff, commands);
+
+            // 3) Optional search bar (Ctrl+F)
+            if tab.search_open {
+                show_search_bar(ui, tab, split_diff);
+            }
+
+            if tab.loading {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("Loading diff...").color(theme::TEXT_MUTED));
+                });
+                return;
+            }
+
+            if let Some(err) = &tab.error {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Failed to load diff").strong().color(theme::STATUS_ERROR));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).small().color(theme::TEXT_MUTED));
+                    });
+                });
+                return;
+            }
+
+            if tab.mode == TabMode::Edit {
+                editor_view::show_editor_view(ui, idx, tab, font_size, commands);
+                return;
+            }
+
+            let Some(doc) = tab.doc.as_ref() else {
+                return;
+            };
+
+            if doc.is_binary {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Binary file ({}) — diff view skipped",
+                                format_bytes(doc.file_size_bytes)
+                            ))
+                            .color(theme::TEXT_PRIMARY),
+                        );
+                    });
+                });
+                return;
+            }
+
+            if doc.is_too_large {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Large file ({}) exceeds 2 MB auto-diff limit",
+                                format_bytes(doc.file_size_bytes)
+                            ))
+                            .color(theme::STATUS_MODIFIED),
+                        );
+                        ui.add_space(6.0);
+                        if ui.button("Load anyway").clicked() {
+                            commands.push(UiCommand::OpenDiff {
+                                repo_root: tab.repo_root.clone(),
+                                repo_name: tab.repo_name.clone(),
+                                source: tab.source.clone(),
+                                force_large: true,
+                                start_in_edit: false,
+                            });
+                        }
+                    });
+                });
+                return;
+            }
+
+            if doc.rows.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("File is empty or has no textual differences.").color(theme::TEXT_MUTED));
+                });
+                return;
+            }
+
+            if split_diff {
+                show_split_diff(
+                    ui,
+                    tab.id,
+                    &doc.rows,
+                    &tab.left_highlighted,
+                    &tab.right_highlighted,
+                    &mut tab.scroll_to_row,
+                    &tab.search_query,
+                    font_size,
+                    h_scroll,
+                );
+            } else {
+                show_inline_diff(
+                    ui,
+                    tab.id,
+                    &doc.inline_rows,
+                    &tab.left_highlighted,
+                    &tab.right_highlighted,
+                    &mut tab.scroll_to_row,
+                    &tab.search_query,
+                    font_size,
+                    h_scroll,
+                );
+            }
+        });
+}
+
+fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiCommand>) {
+    ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(24.0);
+            ui.label(RichText::new("GitDeck").size(24.0).strong().color(theme::TEXT_BRIGHT));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Lightweight multi-repository Git review & quick editor")
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(16.0);
+
+            if repos.is_empty() {
+                if ui.button("Open Workspace Folder").clicked() {
+                    commands.push(UiCommand::PickFolder);
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Select a parent directory containing one or more Git repos.")
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
+            } else {
+                let enabled_count = repos.iter().filter(|r| r.entry.enabled).count();
+                let total_changes: usize = repos
+                    .iter()
+                    .filter(|r| r.entry.enabled)
+                    .map(|r| r.entry.status.total_changes())
+                    .sum();
+                ui.label(
+                    RichText::new(format!(
+                        "{enabled_count} enabled repositories · {total_changes} pending changes"
+                    ))
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Click any file under Changes or a commit under History to inspect diffs.")
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+
+            ui.add_space(18.0);
+            Frame::NONE
+                .fill(theme::BG_SIDEBAR)
+                .corner_radius(CornerRadius::same(4))
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Shortcuts").strong().small().color(theme::TEXT_BRIGHT));
+                    ui.add_space(4.0);
+                    for (key, desc) in [
+                        ("Ctrl+R", "Refresh all repositories"),
+                        ("Ctrl+W", "Close active tab"),
+                        ("Ctrl+S", "Save quick-edit buffer"),
+                        ("Ctrl+F", "Find inside active diff"),
+                        ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
+                        ("Ctrl+Enter", "Commit staged changes"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{key:<20}"))
+                                    .monospace()
+                                    .small()
+                                    .color(theme::STATUS_MODIFIED),
+                            );
+                            ui.label(RichText::new(desc).small().color(theme::TEXT_MUTED));
+                        });
+                    }
+                });
+        });
+    });
+}
+
+fn show_tab_bar(
+    ui: &mut Ui,
+    tabs: &[OpenTab],
+    active_tab: Option<usize>,
+    commands: &mut Vec<UiCommand>,
+) {
+    Frame::NONE
+        .fill(theme::BG_HEADER)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .inner_margin(Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ScrollArea::horizontal()
+                .id_salt("tabs_bar_scroll")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (idx, tab) in tabs.iter().enumerate() {
+                            let is_active = active_tab == Some(idx);
+                            let bg = if is_active {
+                                theme::BG_EDITOR
+                            } else {
+                                theme::BG_HEADER
+                            };
+
+                            let resp = Frame::NONE
+                                .fill(bg)
+                                .stroke(Stroke::new(1.0, theme::BORDER))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        icons::paint_file_icon(ui, tab.source.file_path());
+                                        let label_text = if tab.is_dirty() {
+                                            format!("{} ●", tab.title)
+                                        } else {
+                                            tab.title.clone()
+                                        };
+                                        let label_resp = ui.add(
+                                            Label::new(
+                                                RichText::new(label_text)
+                                                    .size(12.0)
+                                                    .color(if is_active {
+                                                        theme::TEXT_BRIGHT
+                                                    } else {
+                                                        theme::TEXT_PRIMARY
+                                                    }),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand);
+                                        if label_resp.clicked() {
+                                            commands.push(UiCommand::SelectTab(idx));
+                                        }
+                                        if label_resp.middle_clicked() {
+                                            commands.push(UiCommand::CloseTab(idx));
+                                        }
+                                        if icons::glyph_button(
+                                            ui,
+                                            Glyph::Close,
+                                            vec2(16.0, 16.0),
+                                            theme::TEXT_MUTED,
+                                            "Close tab (Ctrl+W)",
+                                        )
+                                        .clicked()
+                                        {
+                                            commands.push(UiCommand::CloseTab(idx));
+                                        }
+                                    });
+                                })
+                                .response;
+
+                            if is_active {
+                                ui.painter().hline(
+                                    resp.rect.x_range(),
+                                    resp.rect.top() + 1.0,
+                                    Stroke::new(2.0, theme::ACCENT),
+                                );
+                            }
+                            if resp.middle_clicked() {
+                                commands.push(UiCommand::CloseTab(idx));
+                            }
+                        }
+                    });
+                });
+        });
+}
+
+fn show_tab_subheader(
+    ui: &mut Ui,
+    idx: usize,
+    tab: &mut OpenTab,
+    split_diff: bool,
+    commands: &mut Vec<UiCommand>,
+) {
+    Frame::NONE
+        .fill(theme::BG_EDITOR)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} / {}",
+                        tab.repo_name,
+                        tab.source.file_path().replace('/', " / ")
+                    ))
+                        .small()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(format!("({})", tab.subtitle))
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
+
+                if let Some(doc) = &tab.doc {
+                    ui.label(
+                        RichText::new(format!("+{}", doc.additions))
+                            .small()
+                            .monospace()
+                            .color(theme::STATUS_ADDED),
+                    );
+                    ui.label(
+                        RichText::new(format!("-{}", doc.deletions))
+                            .small()
+                            .monospace()
+                            .color(theme::STATUS_DELETED),
+                    );
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Quick Git action buttons for working-tree / staged tabs
+                    match &tab.source {
+                        DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
+                            let is_untracked = matches!(tab.source, DiffSource::Untracked { .. });
+                            if ui
+                                .button(RichText::new("Discard").small().color(theme::STATUS_DELETED))
+                                .clicked()
+                            {
+                                commands.push(UiCommand::RequestDiscard {
+                                    repo_root: tab.repo_root.clone(),
+                                    change: FileChange {
+                                        path: path.clone(),
+                                        orig_path: None,
+                                        status: if is_untracked {
+                                            ChangeKind::Untracked
+                                        } else {
+                                            ChangeKind::Modified
+                                        },
+                                        staged: false,
+                                    },
+                                });
+                            }
+                            if ui
+                                .button(RichText::new("Stage").small().color(theme::STATUS_ADDED))
+                                .clicked()
+                            {
+                                commands.push(UiCommand::RunAction {
+                                    repo_root: tab.repo_root.clone(),
+                                    action: GitActionKind::StageFile(path.clone()),
+                                });
+                            }
+                        }
+                        DiffSource::Staged { path, .. } => {
+                            if ui.button(RichText::new("Unstage").small()).clicked() {
+                                commands.push(UiCommand::RunAction {
+                                    repo_root: tab.repo_root.clone(),
+                                    action: GitActionKind::UnstageFile(path.clone()),
+                                });
+                            }
+                        }
+                        DiffSource::CommitFile { .. } => {}
+                    }
+
+                    // Mode toggle: Split | Inline | Edit
+                    if tab.editor.is_some() {
+                        if ui
+                            .selectable_label(tab.mode == TabMode::Edit, RichText::new("Edit").small())
+                            .clicked()
+                        {
+                            tab.mode = TabMode::Edit;
+                        }
+                    } else if tab.source.is_working_tree_editable()
+                        && tab
+                            .doc
+                            .as_ref()
+                            .is_some_and(|d| !d.is_valid_utf8 && !d.is_binary && !d.is_too_large)
+                    {
+                        ui.label(
+                            RichText::new("Non-UTF8 (read-only)")
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+
+                    if ui
+                        .selectable_label(
+                            tab.mode == TabMode::Diff && !split_diff,
+                            RichText::new("Inline").small(),
+                        )
+                        .clicked()
+                    {
+                        tab.mode = TabMode::Diff;
+                        commands.push(UiCommand::SetSplitDiff(false));
+                    }
+                    if ui
+                        .selectable_label(
+                            tab.mode == TabMode::Diff && split_diff,
+                            RichText::new("Split").small(),
+                        )
+                        .clicked()
+                    {
+                        tab.mode = TabMode::Diff;
+                        commands.push(UiCommand::SetSplitDiff(true));
+                    }
+
+                    if tab.mode == TabMode::Diff {
+                        if ui
+                            .button(RichText::new("Find").small())
+                            .on_hover_text("Find in diff (Ctrl+F)")
+                            .clicked()
+                        {
+                            tab.search_open = !tab.search_open;
+                        }
+
+                        let has_hunks = tab.doc.as_ref().is_some_and(|doc| {
+                            if split_diff {
+                                !doc.hunk_starts.is_empty()
+                            } else {
+                                !doc.inline_hunk_starts.is_empty()
+                            }
+                        });
+                        if has_hunks {
+                            if ui
+                                .button(RichText::new("Next").small())
+                                .on_hover_text("Next change hunk (Alt+Down)")
+                                .clicked()
+                            {
+                                tab.step_hunk(split_diff, true);
+                            }
+                            if ui
+                                .button(RichText::new("Prev").small())
+                                .on_hover_text("Previous change hunk (Alt+Up)")
+                                .clicked()
+                            {
+                                tab.step_hunk(split_diff, false);
+                            }
+                        }
+                    } else if tab.is_dirty()
+                        && ui.button(RichText::new("Save").small()).clicked()
+                    {
+                        commands.push(UiCommand::SaveTab(idx));
+                    }
+                });
+            });
+        });
+}
+
+fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
+    Frame::NONE
+        .fill(theme::BG_HEADER)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Find:").small());
+                let resp = ui.add(
+                    TextEdit::singleline(&mut tab.search_query)
+                        .desired_width(240.0)
+                        .hint_text("Text to find..."),
+                );
+                if resp.changed() {
+                    recompute_search_matches(tab, split_diff);
+                    if let Some(&first) = tab.search_matches.first() {
+                        tab.scroll_to_row = Some(first);
+                    }
+                }
+
+                let total = tab.search_matches.len();
+                if total > 0 && tab.search_idx >= total {
+                    tab.search_idx = total - 1;
+                }
+                let status = if tab.search_query.is_empty() {
+                    String::new()
+                } else if total == 0 {
+                    "0 matches".to_owned()
+                } else {
+                    format!("{} / {}", tab.search_idx + 1, total)
+                };
+                ui.label(RichText::new(status).small().color(theme::TEXT_MUTED));
+
+                if total > 0 {
+                    if ui.button(RichText::new("Prev").small()).clicked() {
+                        tab.search_idx = if tab.search_idx == 0 {
+                            total - 1
+                        } else {
+                            tab.search_idx - 1
+                        };
+                        if let Some(&row) = tab.search_matches.get(tab.search_idx) {
+                            tab.scroll_to_row = Some(row);
+                        }
+                    }
+                    if ui.button(RichText::new("Next").small()).clicked() {
+                        tab.search_idx = (tab.search_idx + 1) % total;
+                        if let Some(&row) = tab.search_matches.get(tab.search_idx) {
+                            tab.scroll_to_row = Some(row);
+                        }
+                    }
+                }
+
+                if ui.button(RichText::new("×").small()).clicked() {
+                    tab.search_open = false;
+                }
+            });
+        });
+}
+
+pub fn recompute_search_matches(tab: &mut OpenTab, split_diff: bool) {
+    tab.search_matches.clear();
+    tab.search_idx = 0;
+    let needle = tab.search_query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return;
+    }
+    let Some(doc) = &tab.doc else {
+        return;
+    };
+    if split_diff {
+        for (idx, row) in doc.rows.iter().enumerate() {
+            let hit_l = row
+                .left
+                .as_ref()
+                .is_some_and(|s| line_contains_ci(s, &needle));
+            let hit_r = row
+                .right
+                .as_ref()
+                .is_some_and(|s| line_contains_ci(s, &needle));
+            if hit_l || hit_r {
+                tab.search_matches.push(idx);
+            }
+        }
+    } else {
+        for (idx, row) in doc.inline_rows.iter().enumerate() {
+            let text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
+            if text.to_ascii_lowercase().contains(&needle) {
+                tab.search_matches.push(idx);
+            }
+        }
+    }
+}
+
+fn line_contains_ci(side: &DiffSideLine, needle_lower: &str) -> bool {
+    let text: String = side.spans.iter().map(|s| s.text.as_str()).collect();
+    text.to_ascii_lowercase().contains(needle_lower)
+}
+
+fn handle_horizontal_scroll(ui: &Ui, h_scroll: &mut f32) {
+    if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+        let delta_x = ui.input(|i| {
+            if i.modifiers.shift {
+                i.smooth_scroll_delta.y
+            } else {
+                i.smooth_scroll_delta.x
+            }
+        });
+        if delta_x.abs() > 0.0 {
+            *h_scroll = (*h_scroll - delta_x).clamp(0.0, 2400.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_split_diff(
+    ui: &mut Ui,
+    tab_id: u64,
+    rows: &[DiffRow],
+    left_hl: &[Vec<(Color32, String)>],
+    right_hl: &[Vec<(Color32, String)>],
+    scroll_to_row: &mut Option<usize>,
+    search_query: &str,
+    font_size: f32,
+    h_scroll: &mut f32,
+) {
+    let row_height = (font_size + 5.0).ceil();
+    let needle = search_query.trim().to_ascii_lowercase();
+
+    handle_horizontal_scroll(ui, h_scroll);
+
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(("split_diff_scroll", tab_id))
+        .auto_shrink([false, false]);
+
+    if let Some(target_row) = scroll_to_row.take() {
+        let view_h = ui.available_height();
+        let target_y = (target_row as f32 * row_height - view_h * 0.35).max(0.0);
+        scroll = scroll.vertical_scroll_offset(target_y);
+    }
+
+    scroll.show_rows(ui, row_height, rows.len(), |ui, row_range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let total_w = ui.available_width();
+        let half_w = ((total_w - 2.0) * 0.5).max(120.0);
+        let gutter_w = 50.0;
+
+        for idx in row_range {
+            let row = &rows[idx];
+            let (rect, resp) = ui.allocate_exact_size(vec2(total_w, row_height), Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+
+            let left_rect = Rect::from_min_size(rect.min, vec2(half_w, row_height));
+            let divider_x = rect.left() + half_w;
+            let right_rect = Rect::from_min_size(
+                pos2(divider_x + 2.0, rect.top()),
+                vec2((total_w - half_w - 2.0).max(120.0), row_height),
+            );
+
+            paint_split_side(
+                ui,
+                left_rect,
+                gutter_w,
+                row.left.as_ref(),
+                left_hl,
+                &needle,
+                font_size,
+                *h_scroll,
+            );
+
+            ui.painter().line_segment(
+                [pos2(divider_x + 1.0, rect.top()), pos2(divider_x + 1.0, rect.bottom())],
+                Stroke::new(1.0, theme::BORDER),
+            );
+
+            paint_split_side(
+                ui,
+                right_rect,
+                gutter_w,
+                row.right.as_ref(),
+                right_hl,
+                &needle,
+                font_size,
+                *h_scroll,
+            );
+
+            if resp.secondary_clicked() {
+                let text = row
+                    .right
+                    .as_ref()
+                    .or(row.left.as_ref())
+                    .map(|s| s.spans.iter().map(|sp| sp.text.as_str()).collect::<String>())
+                    .unwrap_or_default();
+                ui.ctx().copy_text(text);
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_split_side(
+    ui: &Ui,
+    side_rect: Rect,
+    gutter_w: f32,
+    side: Option<&DiffSideLine>,
+    hl_lines: &[Vec<(Color32, String)>],
+    needle_lower: &str,
+    font_size: f32,
+    h_scroll: f32,
+) {
+    let painter = ui.painter();
+    let Some(line) = side else {
+        painter.rect_filled(side_rect, CornerRadius::ZERO, theme::DIFF_SPACER_BG);
+        paint_diagonal_hatch(&painter.with_clip_rect(side_rect), side_rect);
+        return;
+    };
+
+    let (row_bg, gutter_accent, emph_bg) = match line.kind {
+        DiffLineKind::Context => (theme::BG_EDITOR, None, Color32::TRANSPARENT),
+        DiffLineKind::Added => (theme::DIFF_ADD_BG, Some(theme::DIFF_GUTTER_ADD), theme::DIFF_ADD_WORD_BG),
+        DiffLineKind::Removed => (theme::DIFF_DEL_BG, Some(theme::DIFF_GUTTER_DEL), theme::DIFF_DEL_WORD_BG),
+    };
+
+    let is_search_hit = !needle_lower.is_empty() && line_contains_ci(line, needle_lower);
+    let bg = if is_search_hit {
+        theme::DIFF_SEARCH_MATCH
+    } else {
+        row_bg
+    };
+    painter.rect_filled(side_rect, CornerRadius::ZERO, bg);
+
+    // Gutter marker stripe + line number
+    let gutter_rect = Rect::from_min_size(side_rect.min, vec2(gutter_w, side_rect.height()));
+    if let Some(accent) = gutter_accent {
+        let marker = Rect::from_min_size(side_rect.min, vec2(3.0, side_rect.height()));
+        painter.rect_filled(marker, CornerRadius::ZERO, accent);
+    }
+
+    if let Some(ln) = line.line_no {
+        let sign = match line.kind {
+            DiffLineKind::Added => "+",
+            DiffLineKind::Removed => "-",
+            DiffLineKind::Context => " ",
+        };
+        painter.text(
+            pos2(gutter_rect.right() - 6.0, gutter_rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{ln} {sign}"),
+            FontId::monospace((font_size - 1.5).max(9.0)),
+            match line.kind {
+                DiffLineKind::Added => theme::STATUS_ADDED,
+                DiffLineKind::Removed => theme::STATUS_DELETED,
+                DiffLineKind::Context => theme::TEXT_MUTED,
+            },
+        );
+    }
+
+    // Syntax + word-diff highlighted code clipped to code rect
+    let code_rect = Rect::from_min_max(
+        pos2(gutter_rect.right() + 4.0, side_rect.top()),
+        side_rect.max,
+    );
+    let hl_tokens = line
+        .line_no
+        .and_then(|ln| ln.checked_sub(1))
+        .and_then(|idx| hl_lines.get(idx))
+        .map(Vec::as_slice);
+
+    let job = highlight::build_diff_line_job(hl_tokens, &line.spans, font_size, emph_bg);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let code_painter = painter.with_clip_rect(code_rect);
+    let text_y = code_rect.center().y - galley.size().y * 0.5;
+    code_painter.galley(
+        pos2(code_rect.left() - h_scroll, text_y),
+        galley,
+        theme::TEXT_PRIMARY,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_inline_diff(
+    ui: &mut Ui,
+    tab_id: u64,
+    rows: &[InlineRow],
+    left_hl: &[Vec<(Color32, String)>],
+    right_hl: &[Vec<(Color32, String)>],
+    scroll_to_row: &mut Option<usize>,
+    search_query: &str,
+    font_size: f32,
+    h_scroll: &mut f32,
+) {
+    let row_height = (font_size + 5.0).ceil();
+    let needle = search_query.trim().to_ascii_lowercase();
+
+    handle_horizontal_scroll(ui, h_scroll);
+
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(("inline_diff_scroll", tab_id))
+        .auto_shrink([false, false]);
+
+    if let Some(target_row) = scroll_to_row.take() {
+        let view_h = ui.available_height();
+        let target_y = (target_row as f32 * row_height - view_h * 0.35).max(0.0);
+        scroll = scroll.vertical_scroll_offset(target_y);
+    }
+
+    scroll.show_rows(ui, row_height, rows.len(), |ui, row_range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let total_w = ui.available_width();
+        let gutter_w = 96.0;
+
+        for idx in row_range {
+            let row = &rows[idx];
+            let (rect, resp) = ui.allocate_exact_size(vec2(total_w, row_height), Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+
+            let painter = ui.painter();
+            let (row_bg, accent, emph_bg, hl_source, ln_for_hl) = match row.kind {
+                DiffLineKind::Context => (
+                    theme::BG_EDITOR,
+                    None,
+                    Color32::TRANSPARENT,
+                    right_hl,
+                    row.new_line,
+                ),
+                DiffLineKind::Added => (
+                    theme::DIFF_ADD_BG,
+                    Some(theme::DIFF_GUTTER_ADD),
+                    theme::DIFF_ADD_WORD_BG,
+                    right_hl,
+                    row.new_line,
+                ),
+                DiffLineKind::Removed => (
+                    theme::DIFF_DEL_BG,
+                    Some(theme::DIFF_GUTTER_DEL),
+                    theme::DIFF_DEL_WORD_BG,
+                    left_hl,
+                    row.old_line,
+                ),
+            };
+
+            let is_search_hit = !needle.is_empty() && {
+                let text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
+                text.to_ascii_lowercase().contains(&needle)
+            };
+
+            painter.rect_filled(
+                rect,
+                CornerRadius::ZERO,
+                if is_search_hit {
+                    theme::DIFF_SEARCH_MATCH
+                } else {
+                    row_bg
+                },
+            );
+
+            if let Some(col) = accent {
+                painter.rect_filled(
+                    Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
+                    CornerRadius::ZERO,
+                    col,
+                );
+            }
+
+            let old_str = row
+                .old_line
+                .map(|n| format!("{n:>4}"))
+                .unwrap_or_else(|| "    ".to_owned());
+            let new_str = row
+                .new_line
+                .map(|n| format!("{n:>4}"))
+                .unwrap_or_else(|| "    ".to_owned());
+            let sign = match row.kind {
+                DiffLineKind::Added => "+",
+                DiffLineKind::Removed => "-",
+                DiffLineKind::Context => " ",
+            };
+
+            painter.text(
+                pos2(rect.left() + 8.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                format!("{old_str} {new_str} {sign}"),
+                FontId::monospace((font_size - 1.5).max(9.0)),
+                match row.kind {
+                    DiffLineKind::Added => theme::STATUS_ADDED,
+                    DiffLineKind::Removed => theme::STATUS_DELETED,
+                    DiffLineKind::Context => theme::TEXT_MUTED,
+                },
+            );
+
+            let code_rect = Rect::from_min_max(pos2(rect.left() + gutter_w, rect.top()), rect.max);
+            let hl_tokens = ln_for_hl
+                .and_then(|ln| ln.checked_sub(1))
+                .and_then(|i| hl_source.get(i))
+                .map(Vec::as_slice);
+            let job = highlight::build_diff_line_job(hl_tokens, &row.spans, font_size, emph_bg);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let code_painter = painter.with_clip_rect(code_rect);
+            let text_y = code_rect.center().y - galley.size().y * 0.5;
+            code_painter.galley(
+                pos2(code_rect.left() - *h_scroll, text_y),
+                galley,
+                theme::TEXT_PRIMARY,
+            );
+
+            if resp.secondary_clicked() {
+                let line_text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
+                ui.ctx().copy_text(line_text);
+            }
+        }
+    });
+}
+
+fn paint_diagonal_hatch(painter: &Painter, rect: Rect) {
+    let step = 8.0;
+    let h = rect.height();
+    let stroke = Stroke::new(1.0, theme::DIFF_SPACER_HATCH);
+    let mut x = rect.left() - h;
+    while x < rect.right() {
+        painter.line_segment([pos2(x, rect.bottom()), pos2(x + h, rect.top())], stroke);
+        x += step;
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}

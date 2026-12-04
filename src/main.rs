@@ -1,0 +1,84 @@
+mod app;
+mod config;
+mod highlight;
+mod theme;
+mod ui;
+mod worker;
+
+pub use gitdeck::git;
+
+use std::fs;
+use std::path::PathBuf;
+
+use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
+
+fn load_system_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    let mono_candidates = [
+        "/usr/share/fonts/truetype/ibm-plex/IBMPlexMono-Regular.ttf",
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ];
+    for candidate in mono_candidates {
+        if let Ok(bytes) = fs::read(candidate) {
+            fonts
+                .font_data
+                .insert("system_mono".to_owned(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "system_mono".to_owned());
+            break;
+        }
+    }
+
+    // The whole UI is monospaced; the default proportional fonts stay as glyph fallbacks.
+    let mono = fonts
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    for (i, name) in mono.into_iter().enumerate() {
+        proportional.retain(|n| n != &name);
+        proportional.insert(i, name);
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn parse_cli_workspace() -> Option<PathBuf> {
+    let arg = std::env::args_os().nth(1)?;
+    let p = PathBuf::from(arg);
+    if p.is_absolute() {
+        Some(p)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        Some(cwd.join(p))
+    } else {
+        Some(p)
+    }
+}
+
+fn main() -> eframe::Result {
+    let cli_workspace = parse_cli_workspace();
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("GitDeck")
+            .with_app_id("gitdeck")
+            .with_inner_size([1440.0, 880.0])
+            .with_min_inner_size([900.0, 580.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "GitDeck",
+        options,
+        Box::new(move |cc| {
+            load_system_fonts(&cc.egui_ctx);
+            Ok(Box::new(app::GitDeckApp::new(cc, cli_workspace)))
+        }),
+    )
+}

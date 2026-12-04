@@ -1,0 +1,708 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egui::{Color32, Context};
+use notify::event::CreateKind;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::git::{
+    BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoStatus, actions,
+    diff, discovery, log, status,
+};
+use crate::highlight;
+
+const WORKER_THREADS: usize = 4;
+const MAX_DISCOVERY_DEPTH: usize = 4;
+const MAX_WATCHED_DIRS: usize = 2000;
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(350);
+
+#[derive(Debug, Clone)]
+pub enum GitActionKind {
+    StageFile(String),
+    UnstageFile(String),
+    StageAll,
+    UnstageAll,
+    DiscardFile(FileChange),
+    Commit(String),
+    SwitchBranch { name: String, is_remote: bool },
+    CreateBranch { name: String, base: Option<String> },
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl GitActionKind {
+    pub fn label(&self) -> String {
+        match self {
+            Self::StageFile(p) => format!("Stage {p}"),
+            Self::UnstageFile(p) => format!("Unstage {p}"),
+            Self::StageAll => "Stage all".to_owned(),
+            Self::UnstageAll => "Unstage all".to_owned(),
+            Self::DiscardFile(f) => format!("Discard {}", f.path),
+            Self::Commit(_) => "Commit".to_owned(),
+            Self::SwitchBranch { name, .. } => format!("Switch to {name}"),
+            Self::CreateBranch { name, .. } => format!("Create branch {name}"),
+            Self::Fetch => "Fetch".to_owned(),
+            Self::Pull => "Pull".to_owned(),
+            Self::Push => "Push".to_owned(),
+        }
+    }
+
+    pub fn mutates_history(&self) -> bool {
+        matches!(
+            self,
+            Self::Commit(_)
+                | Self::SwitchBranch { .. }
+                | Self::CreateBranch { .. }
+                | Self::Fetch
+                | Self::Pull
+                | Self::Push
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct DiffPayload {
+    pub doc: DiffDocument,
+    pub left_highlighted: Vec<Vec<(Color32, String)>>,
+    pub right_highlighted: Vec<Vec<(Color32, String)>>,
+    pub editor_seed: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum WorkerRequest {
+    DiscoverRepos {
+        generation: u64,
+        root: PathBuf,
+    },
+    RefreshRepo {
+        generation: u64,
+        status_seq: u64,
+        repo_root: PathBuf,
+    },
+    LoadLog {
+        generation: u64,
+        log_seq: u64,
+        repo_root: PathBuf,
+        limit: usize,
+        all_branches: bool,
+    },
+    LoadCommitFiles {
+        generation: u64,
+        repo_root: PathBuf,
+        hash: String,
+    },
+    LoadDiff {
+        generation: u64,
+        tab_id: u64,
+        repo_root: PathBuf,
+        source: DiffSource,
+        force_large: bool,
+    },
+    ListBranches {
+        generation: u64,
+        repo_root: PathBuf,
+    },
+    RunAction {
+        generation: u64,
+        status_seq: u64,
+        repo_root: PathBuf,
+        action: GitActionKind,
+    },
+    PickFolder {
+        initial_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug)]
+pub enum WorkerEvent {
+    ReposDiscovered {
+        generation: u64,
+        root: PathBuf,
+        repos: Vec<PathBuf>,
+    },
+    RepoStatusLoaded {
+        generation: u64,
+        status_seq: u64,
+        repo_root: PathBuf,
+        result: Result<RepoStatus, String>,
+    },
+    LogLoaded {
+        generation: u64,
+        log_seq: u64,
+        repo_root: PathBuf,
+        result: Result<Vec<CommitNode>, String>,
+    },
+    CommitFilesLoaded {
+        generation: u64,
+        repo_root: PathBuf,
+        hash: String,
+        result: Result<Vec<CommitFile>, String>,
+    },
+    DiffLoaded {
+        generation: u64,
+        tab_id: u64,
+        result: Result<DiffPayload, String>,
+    },
+    BranchesLoaded {
+        generation: u64,
+        repo_root: PathBuf,
+        result: Result<Vec<BranchInfo>, String>,
+    },
+    ActionFinished {
+        generation: u64,
+        status_seq: u64,
+        repo_root: PathBuf,
+        label: String,
+        result: Result<String, String>,
+        status_after: Option<Result<RepoStatus, String>>,
+        refresh_log: bool,
+    },
+    FolderPicked(Option<PathBuf>),
+    RepoFsChanged(PathBuf),
+}
+
+pub struct WorkerHandle {
+    req_tx: mpsc::Sender<WorkerRequest>,
+    evt_rx: mpsc::Receiver<WorkerEvent>,
+    evt_tx: mpsc::Sender<WorkerEvent>,
+    ctx: Context,
+}
+
+impl WorkerHandle {
+    pub fn new(ctx: Context) -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
+        let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
+        let shared_rx = Arc::new(Mutex::new(req_rx));
+
+        for idx in 0..WORKER_THREADS {
+            let rx = Arc::clone(&shared_rx);
+            let tx = evt_tx.clone();
+            let worker_ctx = ctx.clone();
+            let _ = thread::Builder::new()
+                .name(format!("gitdeck-worker-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let next_req = {
+                            let guard = rx.lock().expect("worker queue poisoned");
+                            guard.recv()
+                        };
+                        let Ok(req) = next_req else {
+                            break;
+                        };
+                        let evt = execute_request(req);
+                        if tx.send(evt).is_err() {
+                            break;
+                        }
+                        worker_ctx.request_repaint();
+                    }
+                });
+        }
+
+        Self {
+            req_tx,
+            evt_rx,
+            evt_tx,
+            ctx,
+        }
+    }
+
+    pub fn send(&self, req: WorkerRequest) {
+        if let WorkerRequest::PickFolder { initial_dir } = req {
+            let tx = self.evt_tx.clone();
+            let ctx = self.ctx.clone();
+            let _ = thread::Builder::new()
+                .name("gitdeck-picker".to_owned())
+                .spawn(move || {
+                    let picked = pick_folder_dialog(initial_dir.as_deref());
+                    let _ = tx.send(WorkerEvent::FolderPicked(picked));
+                    ctx.request_repaint();
+                });
+            return;
+        }
+        let _ = self.req_tx.send(req);
+    }
+
+    pub fn try_recv(&self) -> Option<WorkerEvent> {
+        self.evt_rx.try_recv().ok()
+    }
+
+    pub fn event_sender(&self) -> mpsc::Sender<WorkerEvent> {
+        self.evt_tx.clone()
+    }
+}
+
+fn execute_request(req: WorkerRequest) -> WorkerEvent {
+    match req {
+        WorkerRequest::DiscoverRepos { generation, root } => {
+            let repos = discovery::discover_repos(&root, MAX_DISCOVERY_DEPTH);
+            WorkerEvent::ReposDiscovered {
+                generation,
+                root,
+                repos,
+            }
+        }
+        WorkerRequest::RefreshRepo {
+            generation,
+            status_seq,
+            repo_root,
+        } => {
+            let result = status::get_repo_status(&repo_root);
+            WorkerEvent::RepoStatusLoaded {
+                generation,
+                status_seq,
+                repo_root,
+                result,
+            }
+        }
+        WorkerRequest::LoadLog {
+            generation,
+            log_seq,
+            repo_root,
+            limit,
+            all_branches,
+        } => {
+            let result = log::get_commit_log(&repo_root, limit, 0, all_branches);
+            WorkerEvent::LogLoaded {
+                generation,
+                log_seq,
+                repo_root,
+                result,
+            }
+        }
+        WorkerRequest::LoadCommitFiles {
+            generation,
+            repo_root,
+            hash,
+        } => {
+            let result = log::get_commit_files(&repo_root, &hash);
+            WorkerEvent::CommitFilesLoaded {
+                generation,
+                repo_root,
+                hash,
+                result,
+            }
+        }
+        WorkerRequest::LoadDiff {
+            generation,
+            tab_id,
+            repo_root,
+            source,
+            force_large,
+        } => {
+            let result = diff::load_diff(&repo_root, source, force_large).map(|loaded| {
+                let (left_highlighted, right_highlighted) =
+                    if !loaded.doc.is_binary && !loaded.doc.is_too_large {
+                        (
+                            highlight::highlight_lines(&loaded.doc.file_path, &loaded.left_raw),
+                            highlight::highlight_lines(&loaded.doc.file_path, &loaded.right_raw),
+                        )
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                DiffPayload {
+                    doc: loaded.doc,
+                    left_highlighted,
+                    right_highlighted,
+                    editor_seed: loaded.editor_seed,
+                }
+            });
+            WorkerEvent::DiffLoaded {
+                generation,
+                tab_id,
+                result,
+            }
+        }
+        WorkerRequest::ListBranches {
+            generation,
+            repo_root,
+        } => {
+            let result = actions::list_branches(&repo_root);
+            WorkerEvent::BranchesLoaded {
+                generation,
+                repo_root,
+                result,
+            }
+        }
+        WorkerRequest::RunAction {
+            generation,
+            status_seq,
+            repo_root,
+            action,
+        } => {
+            let label = action.label();
+            let refresh_log = action.mutates_history();
+            let result = match &action {
+                GitActionKind::StageFile(p) => actions::stage_file(&repo_root, p),
+                GitActionKind::UnstageFile(p) => actions::unstage_file(&repo_root, p),
+                GitActionKind::StageAll => actions::stage_all(&repo_root),
+                GitActionKind::UnstageAll => actions::unstage_all(&repo_root),
+                GitActionKind::DiscardFile(f) => actions::discard_file(&repo_root, f),
+                GitActionKind::Commit(msg) => actions::commit(&repo_root, msg),
+                GitActionKind::SwitchBranch { name, is_remote } => {
+                    actions::switch_branch(&repo_root, name, *is_remote)
+                }
+                GitActionKind::CreateBranch { name, base } => {
+                    actions::create_branch(&repo_root, name, base.as_deref())
+                }
+                GitActionKind::Fetch => actions::fetch(&repo_root),
+                GitActionKind::Pull => actions::pull(&repo_root),
+                GitActionKind::Push => actions::push(&repo_root),
+            };
+            let status_after = Some(status::get_repo_status(&repo_root));
+            WorkerEvent::ActionFinished {
+                generation,
+                status_seq,
+                repo_root,
+                label,
+                result,
+                status_after,
+                refresh_log,
+            }
+        }
+        WorkerRequest::PickFolder { initial_dir } => {
+            WorkerEvent::FolderPicked(pick_folder_dialog(initial_dir.as_deref()))
+        }
+    }
+}
+
+fn pick_folder_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut zenity = Command::new("zenity");
+    zenity
+        .arg("--file-selection")
+        .arg("--directory")
+        .arg("--title=Select Workspace or Repository Folder");
+    if let Some(dir) = initial_dir
+        && dir.is_dir()
+    {
+        let mut arg = dir.as_os_str().to_os_string();
+        arg.push("/");
+        zenity.arg("--filename").arg(arg);
+    }
+
+    if let Ok(out) = zenity.output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !text.is_empty() {
+            return Some(PathBuf::from(text));
+        }
+    }
+
+    let start = initial_dir
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_owned());
+    if let Ok(out) = Command::new("kdialog")
+        .arg("--getexistingdirectory")
+        .arg(start)
+        .output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !text.is_empty() {
+            return Some(PathBuf::from(text));
+        }
+    }
+
+    None
+}
+
+/// Smart filesystem watcher that monitors enabled repo trees fairly (round-robin BFS)
+/// without descending into heavy artifact directories, watches git refs recursively,
+/// dynamically watches newly created directories, and debounces events per repo.
+pub struct RepoWatcher {
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
+    _debouncer: Option<thread::JoinHandle<()>>,
+    watched_repos: Vec<PathBuf>,
+}
+
+impl RepoWatcher {
+    pub fn empty() -> Self {
+        Self {
+            watcher: None,
+            _debouncer: None,
+            watched_repos: Vec::new(),
+        }
+    }
+
+    pub fn set_repos(
+        &mut self,
+        repos: Vec<PathBuf>,
+        evt_tx: mpsc::Sender<WorkerEvent>,
+        ctx: Context,
+    ) {
+        if self.watched_repos == repos && self.watcher.is_some() {
+            return;
+        }
+        // Drop previous watcher first so old fs_tx closes and debouncer exits immediately.
+        self.watcher = None;
+        self._debouncer = None;
+        self.watched_repos = repos.clone();
+
+        if repos.is_empty() {
+            return;
+        }
+
+        let (fs_tx, fs_rx) = mpsc::channel::<notify::Result<notify::Event>>();
+        let Ok(mut watcher) = notify::recommended_watcher(fs_tx) else {
+            return;
+        };
+
+        let mut gitdir_map: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut dir_budget = MAX_WATCHED_DIRS;
+
+        register_repos_round_robin(&mut watcher, &repos, &mut dir_budget, &mut gitdir_map);
+
+        let watcher_arc = Arc::new(Mutex::new(watcher));
+        let watcher_weak = Arc::downgrade(&watcher_arc);
+        let repos_for_thread = repos;
+        let handle = thread::Builder::new()
+            .name("gitdeck-watcher".to_owned())
+            .spawn(move || {
+                run_debounce_loop(
+                    fs_rx,
+                    watcher_weak,
+                    dir_budget,
+                    repos_for_thread,
+                    gitdir_map,
+                    evt_tx,
+                    ctx,
+                );
+            })
+            .ok();
+
+        self.watcher = Some(watcher_arc);
+        self._debouncer = handle;
+    }
+}
+
+fn resolve_git_dir(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file()
+        && let Ok(content) = fs::read_to_string(&dot_git)
+        && let Some(raw) = content
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("gitdir:"))
+    {
+        let candidate = PathBuf::from(raw.trim());
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            repo.join(candidate)
+        };
+        if resolved.is_dir() {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+fn register_repos_round_robin(
+    watcher: &mut RecommendedWatcher,
+    repos: &[PathBuf],
+    budget: &mut usize,
+    gitdir_map: &mut Vec<(PathBuf, PathBuf)>,
+) {
+    let mut queues: Vec<VecDeque<PathBuf>> = Vec::with_capacity(repos.len());
+
+    // First register each repo's `.git` control dir and recursive refs so commits/checkouts always trigger.
+    for repo in repos {
+        if let Some(git_dir) = resolve_git_dir(repo) {
+            if *budget > 0 && watcher.watch(&git_dir, RecursiveMode::NonRecursive).is_ok() {
+                *budget -= 1;
+            }
+            for sub in [
+                git_dir.join("refs").join("heads"),
+                git_dir.join("refs").join("remotes"),
+            ] {
+                if *budget > 0
+                    && sub.is_dir()
+                    && watcher.watch(&sub, RecursiveMode::Recursive).is_ok()
+                {
+                    *budget = budget.saturating_sub(1);
+                }
+            }
+            if !git_dir.starts_with(repo) {
+                gitdir_map.push((git_dir, repo.to_path_buf()));
+            }
+        }
+        let mut q = VecDeque::new();
+        q.push_back(repo.to_path_buf());
+        queues.push(q);
+    }
+
+    // Round-robin BFS step across all enabled repos so one huge repo cannot starve siblings.
+    while *budget > 0 {
+        let mut progressed = false;
+        for q in &mut queues {
+            if *budget == 0 {
+                break;
+            }
+            let Some(dir) = q.pop_front() else {
+                continue;
+            };
+            progressed = true;
+            if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
+                *budget -= 1;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_dir() || ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                if discovery::SKIP_DIRS.contains(&name_str) {
+                    continue;
+                }
+                q.push_back(entry.path());
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+}
+
+fn should_watch_created_dir(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(name) = comp
+            && let Some(s) = name.to_str()
+            && discovery::SKIP_DIRS.contains(&s)
+        {
+            return false;
+        }
+    }
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+fn should_ignore_fs_event(event: &notify::Event) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return true;
+    }
+    if event.paths.is_empty() {
+        return true;
+    }
+    event.paths.iter().all(|p| {
+        let s = p.to_string_lossy();
+        s.ends_with("index.lock") || s.contains("/.git/objects")
+    })
+}
+
+fn find_owning_repo<'a>(
+    path: &Path,
+    repos: &'a [PathBuf],
+    gitdir_map: &'a [(PathBuf, PathBuf)],
+) -> Option<&'a PathBuf> {
+    let mut best: Option<&PathBuf> = None;
+    let mut best_len = 0usize;
+    for repo in repos {
+        if path.starts_with(repo) {
+            let len = repo.as_os_str().len();
+            if len >= best_len {
+                best = Some(repo);
+                best_len = len;
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    for (git_dir, repo) in gitdir_map {
+        if path.starts_with(git_dir) {
+            return Some(repo);
+        }
+    }
+    None
+}
+
+fn run_debounce_loop(
+    fs_rx: mpsc::Receiver<notify::Result<notify::Event>>,
+    watcher_weak: Weak<Mutex<RecommendedWatcher>>,
+    mut dir_budget: usize,
+    repos: Vec<PathBuf>,
+    gitdir_map: Vec<(PathBuf, PathBuf)>,
+    evt_tx: mpsc::Sender<WorkerEvent>,
+    ctx: Context,
+) {
+    let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
+
+    loop {
+        let msg = if pending.is_empty() {
+            match fs_rx.recv() {
+                Ok(ev) => Some(ev),
+                Err(_) => break,
+            }
+        } else {
+            let next_deadline = pending
+                .values()
+                .min()
+                .copied()
+                .unwrap_or_else(Instant::now);
+            let wait = next_deadline.saturating_duration_since(Instant::now());
+            match fs_rx.recv_timeout(wait) {
+                Ok(ev) => Some(ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+
+        if let Some(Ok(event)) = msg
+            && !should_ignore_fs_event(&event)
+        {
+            if matches!(event.kind, EventKind::Create(CreateKind::Folder | CreateKind::Any))
+                && dir_budget > 0
+                && let Some(watcher_arc) = watcher_weak.upgrade()
+                && let Ok(mut w) = watcher_arc.lock()
+            {
+                for p in &event.paths {
+                    if dir_budget == 0 {
+                        break;
+                    }
+                    if should_watch_created_dir(p)
+                        && w.watch(p, RecursiveMode::NonRecursive).is_ok()
+                    {
+                        dir_budget -= 1;
+                    }
+                }
+            }
+
+            for path in &event.paths {
+                if let Some(repo) = find_owning_repo(path, &repos, &gitdir_map) {
+                    pending.insert(repo.clone(), Instant::now() + WATCH_DEBOUNCE);
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let ready: Vec<PathBuf> = pending
+            .iter()
+            .filter_map(|(repo, deadline)| (*deadline <= now).then_some(repo.clone()))
+            .collect();
+
+        if !ready.is_empty() {
+            for repo in ready {
+                pending.remove(&repo);
+                let _ = evt_tx.send(WorkerEvent::RepoFsChanged(repo));
+            }
+            ctx.request_repaint();
+        }
+    }
+}

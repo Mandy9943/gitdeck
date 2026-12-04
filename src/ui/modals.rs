@@ -1,0 +1,295 @@
+use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
+
+use crate::git::ChangeKind;
+use crate::theme;
+use crate::ui::{ModalState, UiCommand};
+use crate::worker::GitActionKind;
+
+pub fn show_modals(
+    ctx: &Context,
+    modal: &mut Option<ModalState>,
+    commands: &mut Vec<UiCommand>,
+) {
+    let Some(state) = modal.as_mut() else {
+        return;
+    };
+
+    let mut close = false;
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+
+    match state {
+        ModalState::ConfirmDiscard {
+            repo_root,
+            change,
+            is_dir,
+            is_symlink,
+        } => {
+            let resp = Modal::new(Id::unique("confirm_discard_modal")).show(ctx, |ui| {
+                ui.set_min_width(390.0);
+                ui.label(
+                    RichText::new("Discard Changes")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                let action_desc = if change.status == ChangeKind::Untracked {
+                    if *is_symlink {
+                        "This untracked symlink will be permanently removed (target is untouched):"
+                    } else if *is_dir {
+                        "This untracked directory and ALL files inside it will be permanently deleted:"
+                    } else {
+                        "This untracked file will be permanently deleted from disk:"
+                    }
+                } else {
+                    "Working-tree changes in this file will be permanently discarded:"
+                };
+                ui.label(RichText::new(action_desc).color(theme::TEXT_PRIMARY));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&change.path)
+                        .monospace()
+                        .color(theme::STATUS_MODIFIED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Discard").color(theme::ON_ACCENT))
+                                .fill(theme::STATUS_DELETED),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::RunAction {
+                            repo_root: repo_root.clone(),
+                            action: GitActionKind::DiscardFile(change.clone()),
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::ConfirmCloseTab { tab_idx, title } => {
+            let idx = *tab_idx;
+            let resp = Modal::new(Id::unique("confirm_close_tab_modal")).show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(
+                    RichText::new("Unsaved Changes")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Save edits to \"{title}\" before closing?"))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Discard Edits").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::STATUS_DELETED),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::ForceCloseTab(idx));
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save & Close").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::SaveAndCloseTab(idx));
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::ConfirmCloseWorkspace {
+            target,
+            dirty_count,
+        } => {
+            let target_path = target.clone();
+            let resp = Modal::new(Id::unique("confirm_close_ws_modal")).show(ctx, |ui| {
+                ui.set_min_width(400.0);
+                ui.label(
+                    RichText::new("Unsaved Buffers in Workspace")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{dirty_count} open buffer(s) have unsaved changes. Save before switching?"
+                    ))
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Discard & Switch").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::STATUS_DELETED),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::ForceOpenWorkspace(target_path.clone()));
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save All & Switch").color(theme::ON_ACCENT),
+                            )
+                            .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::SaveAllAndOpenWorkspace(target_path.clone()));
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::CreateBranch {
+            repo_root,
+            name,
+            base,
+        } => {
+            let resp = Modal::new(Id::unique("create_branch_modal")).show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.label(
+                    RichText::new("Create & Switch Branch")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Branch name:").small());
+                let name_resp = ui.add(
+                    TextEdit::singleline(name)
+                        .desired_width(340.0)
+                        .hint_text("feat/my-branch"),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("Base ref (optional, defaults to HEAD):").small());
+                let base_resp = ui.add(
+                    TextEdit::singleline(base)
+                        .desired_width(340.0)
+                        .hint_text("develop"),
+                );
+                ui.add_space(12.0);
+
+                let valid = !name.trim().is_empty();
+                let enter = (name_resp.lost_focus() || base_resp.lost_focus())
+                    && ui.input(|i| i.key_pressed(Key::Enter));
+
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            valid,
+                            egui::Button::new(RichText::new("Create Branch").color(theme::ON_ACCENT))
+                                .fill(if valid {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BG_INPUT
+                                }),
+                        )
+                        .clicked()
+                        || (valid && enter)
+                    {
+                        let base_opt = {
+                            let b = base.trim();
+                            if b.is_empty() {
+                                None
+                            } else {
+                                Some(b.to_owned())
+                            }
+                        };
+                        commands.push(UiCommand::RunAction {
+                            repo_root: repo_root.clone(),
+                            action: GitActionKind::CreateBranch {
+                                name: name.trim().to_owned(),
+                                base: base_opt,
+                            },
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::ErrorDetails { title, details } => {
+            let resp = Modal::new(Id::unique("error_details_modal")).show(ctx, |ui| {
+                ui.set_min_width(500.0);
+                ui.set_max_width(680.0);
+                ui.label(
+                    RichText::new(title.as_str())
+                        .strong()
+                        .size(15.0)
+                        .color(theme::STATUS_ERROR),
+                );
+                ui.add_space(6.0);
+                ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        let mut ro = details.as_str();
+                        ui.add_sized(
+                            vec2(ui.available_width(), 220.0),
+                            TextEdit::multiline(&mut ro).font(egui::FontId::monospace(12.0)),
+                        );
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Copy Output").clicked() {
+                        ctx.copy_text(details.clone());
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+    }
+
+    if close {
+        *modal = None;
+    }
+}

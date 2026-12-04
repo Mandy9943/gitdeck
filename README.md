@@ -1,0 +1,38 @@
+# GitDeck
+
+Ultra-lightweight native Rust desktop application (`eframe` / `egui` + `glow`) for reviewing multi-repository Git changes, commit history graphs, side-by-side diffs, and quick edits across projects—especially when working inside a non-git parent directory containing multiple child repositories.
+
+## Features
+
+- **Multi-Repo Discovery**: Open any parent folder (even without a root `.git`) and automatically detect all child Git repositories and worktrees while skipping `node_modules`, `target`, `dist`, `.next`, `.venv`, etc.
+- **Selective Visibility**: Enable/disable individual repositories per workspace, filter `All / Changed`, and persist preferences to `~/.config/gitdeck/state.json`.
+- **Source Control Operations**: Stage, unstage, stage/unstage all, discard (with confirmation modal), commit (`Ctrl+Enter`), switch/create branches, fetch, pull, and push (`-u origin` automatically if no upstream exists). Uses your system `git` binary so SSH keys, credential helpers, and hooks work natively.
+- **Commit History Graph**: Topological commit graph with colored branch swimlanes, merge curves, branch/tag pills, `All` branches toggle, search filter, pagination (`+200`), and expandable commit file lists.
+- **Side-by-Side & Inline Diff Viewer**: Virtualized rendering, syntax highlighting (`two-face` / `syntect`), intra-line word highlights (`similar`), diagonal-hatched empty spacers, hunk jumping, and `Ctrl+F` search. Guards against binary files and >2 MB files (`Load anyway` option).
+- **Quick File Editor**: Switch working-tree files seamlessly between `Diff` and `Edit` modes with line numbers, cached syntax highlighting, `Ctrl+S` save, and automatic status/diff refresh.
+- **Smart Live Refresh**: Debounced `notify` filesystem watcher (capped and skipping heavy artifact folders) + automatic refresh when regaining window focus.
+
+## Build & Run
+
+```bash
+cd gitdeck
+cargo build --release
+./target/release/gitdeck ~/projects/my-workspace
+```
+
+## Run Tests
+
+```bash
+cargo test
+```
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+R` | Refresh all enabled repositories |
+| `Ctrl+W` | Close active tab |
+| `Ctrl+S` | Save active quick-edit buffer |
+| `Ctrl+F` | Toggle find bar in active diff |
+| `Alt+Down` / `Alt+Up` | Jump to next / previous diff hunk |
+| `Ctrl+Enter` | Commit staged changes (in commit box) |
