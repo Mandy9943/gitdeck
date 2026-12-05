@@ -8,7 +8,7 @@ use egui::{
 use crate::git::{ChangeKind, DiffSource, FileChange};
 use crate::theme;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::{RepoUiState, UiCommand, section_label};
+use crate::ui::{RepoUiState, UiCommand, file_location_menu, section_label};
 use crate::worker::GitActionKind;
 
 pub fn show_sidebar(
@@ -388,6 +388,10 @@ fn show_change_row(
                 start_in_edit: false,
             });
         }
+        name_resp.context_menu(|ui| {
+            let exists_on_disk = change.status != ChangeKind::Deleted;
+            file_location_menu(ui, repo_root, &change.path, exists_on_disk, commands);
+        });
 
         if let Some(dir) = parent_dir {
             let dir_resp = ui.add(

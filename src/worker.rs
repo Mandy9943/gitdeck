@@ -10,11 +10,13 @@ use egui::{Color32, Context};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::desktop;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoStatus, actions,
-    diff, discovery, log, status,
+    diff, discovery, log, resolve_repo_path, status,
 };
 use crate::highlight;
+use gitdeck::media::{self, ImagePreview};
 
 const WORKER_THREADS: usize = 4;
 const MAX_DISCOVERY_DEPTH: usize = 4;
@@ -68,12 +70,19 @@ impl GitActionKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTarget {
+    RevealInFileManager,
+    DefaultApp,
+}
+
 #[derive(Debug)]
 pub struct DiffPayload {
     pub doc: DiffDocument,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     pub editor_seed: Option<String>,
+    pub image: Option<Box<ImagePreview>>,
 }
 
 #[derive(Debug)]
@@ -118,6 +127,11 @@ pub enum WorkerRequest {
     },
     PickFolder {
         initial_dir: Option<PathBuf>,
+    },
+    OpenFile {
+        repo_root: PathBuf,
+        path: String,
+        target: OpenTarget,
     },
 }
 
@@ -166,6 +180,7 @@ pub enum WorkerEvent {
         refresh_log: bool,
     },
     FolderPicked(Option<PathBuf>),
+    OpenFileFinished(Result<(), String>),
     RepoFsChanged(PathBuf),
 }
 
@@ -223,6 +238,19 @@ impl WorkerHandle {
                 .spawn(move || {
                     let picked = pick_folder_dialog(initial_dir.as_deref());
                     let _ = tx.send(WorkerEvent::FolderPicked(picked));
+                    ctx.request_repaint();
+                });
+            return;
+        }
+        // Opening can block for seconds (D-Bus activation, xdg-open), so it gets its
+        // own thread instead of holding a git worker.
+        if matches!(req, WorkerRequest::OpenFile { .. }) {
+            let tx = self.evt_tx.clone();
+            let ctx = self.ctx.clone();
+            let _ = thread::Builder::new()
+                .name("gitdeck-open".to_owned())
+                .spawn(move || {
+                    let _ = tx.send(execute_request(req));
                     ctx.request_repaint();
                 });
             return;
@@ -312,6 +340,9 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
                     left_highlighted,
                     right_highlighted,
                     editor_seed: loaded.editor_seed,
+                    image: loaded
+                        .image_bytes
+                        .map(|(before, after)| Box::new(media::decode_preview(&before, &after))),
                 }
             });
             WorkerEvent::DiffLoaded {
@@ -370,6 +401,25 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
         WorkerRequest::PickFolder { initial_dir } => {
             WorkerEvent::FolderPicked(pick_folder_dialog(initial_dir.as_deref()))
         }
+        WorkerRequest::OpenFile {
+            repo_root,
+            path,
+            target,
+        } => WorkerEvent::OpenFileFinished(open_repo_file(&repo_root, &path, target)),
+    }
+}
+
+fn open_repo_file(repo_root: &Path, rel_path: &str, target: OpenTarget) -> Result<(), String> {
+    // Opening follows the path, so a symlink leaf could launch a file outside the
+    // repo; revealing only shows the link itself.
+    let allow_symlink_leaf = target == OpenTarget::RevealInFileManager;
+    let full = resolve_repo_path(repo_root, rel_path, allow_symlink_leaf)?;
+    if fs::symlink_metadata(&full).is_err() {
+        return Err(format!("{rel_path} is not in the working tree"));
+    }
+    match target {
+        OpenTarget::RevealInFileManager => desktop::reveal_in_file_manager(&full),
+        OpenTarget::DefaultApp => desktop::open_with_default_app(&full),
     }
 }
 

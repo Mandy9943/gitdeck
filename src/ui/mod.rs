@@ -2,6 +2,7 @@ pub mod diff_view;
 pub mod editor_view;
 pub mod graph;
 pub mod icons;
+pub mod image_view;
 pub mod modals;
 pub mod sidebar;
 pub mod toolbar;
@@ -9,7 +10,7 @@ pub mod toolbar;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,7 +21,8 @@ use crate::git::{
 };
 use crate::highlight;
 use crate::theme;
-use crate::worker::GitActionKind;
+use crate::ui::image_view::ImageTabState;
+use crate::worker::{GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
     RichText::new(text).size(10.5).strong().color(theme::TEXT_MUTED)
@@ -82,6 +84,11 @@ pub enum UiCommand {
     ShowErrorDetails {
         title: String,
         details: String,
+    },
+    OpenFile {
+        repo_root: PathBuf,
+        path: String,
+        target: OpenTarget,
     },
 }
 
@@ -230,6 +237,32 @@ impl EditorBuffer {
     }
 }
 
+/// Context-menu entries to reveal a repo file in the file manager or open it with
+/// its default application. `can_open` is false when the working copy is not the
+/// version being shown (history) or does not exist (deleted).
+pub fn file_location_menu(
+    ui: &mut Ui,
+    repo_root: &Path,
+    path: &str,
+    can_open: bool,
+    commands: &mut Vec<UiCommand>,
+) {
+    let items = [
+        ("Reveal in File Manager", true, OpenTarget::RevealInFileManager),
+        ("Open with Default App", can_open, OpenTarget::DefaultApp),
+    ];
+    for (label, enabled, target) in items {
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            commands.push(UiCommand::OpenFile {
+                repo_root: repo_root.to_path_buf(),
+                path: path.to_owned(),
+                target,
+            });
+            ui.close();
+        }
+    }
+}
+
 fn hash_str(s: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut hasher);
@@ -244,6 +277,7 @@ pub struct OpenTab {
     pub title: String,
     pub subtitle: String,
     pub doc: Option<DiffDocument>,
+    pub image: Option<ImageTabState>,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     pub loading: bool,
@@ -279,6 +313,7 @@ impl OpenTab {
             title,
             subtitle: "Loading...".to_owned(),
             doc: None,
+            image: None,
             left_highlighted: Vec::new(),
             right_highlighted: Vec::new(),
             loading: true,

@@ -7,9 +7,10 @@ use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, Fi
 use crate::highlight;
 use crate::theme;
 use crate::ui::editor_view;
+use crate::ui::image_view;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand};
-use crate::worker::GitActionKind;
+use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
+use crate::worker::{GitActionKind, OpenTarget};
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_central_area(
@@ -75,6 +76,11 @@ pub fn show_central_area(
                 return;
             };
 
+            if let Some(image) = tab.image.as_mut() {
+                image_view::show_image_view(ui, tab.id, image);
+                return;
+            }
+
             if doc.is_binary {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
@@ -85,6 +91,16 @@ pub fn show_central_area(
                             ))
                             .color(theme::TEXT_PRIMARY),
                         );
+                        if tab.source.shows_working_copy() {
+                            ui.add_space(6.0);
+                            if ui.button("Open with Default App").clicked() {
+                                commands.push(UiCommand::OpenFile {
+                                    repo_root: tab.repo_root.clone(),
+                                    path: tab.source.file_path().to_owned(),
+                                    target: OpenTarget::DefaultApp,
+                                });
+                            }
+                        }
                     });
                 });
                 return;
@@ -283,7 +299,7 @@ fn show_tab_bar(
                                             commands.push(UiCommand::CloseTab(idx));
                                         }
                                         label_resp.context_menu(|ui| {
-                                            tab_context_menu(ui, idx, tabs.len(), commands);
+                                            tab_context_menu(ui, idx, tab, tabs.len(), commands);
                                         });
                                         if icons::glyph_button(
                                             ui,
@@ -316,7 +332,13 @@ fn show_tab_bar(
         });
 }
 
-fn tab_context_menu(ui: &mut Ui, idx: usize, tab_count: usize, commands: &mut Vec<UiCommand>) {
+fn tab_context_menu(
+    ui: &mut Ui,
+    idx: usize,
+    tab: &OpenTab,
+    tab_count: usize,
+    commands: &mut Vec<UiCommand>,
+) {
     let items = [
         ("Close", "Ctrl+W", true, UiCommand::CloseTab(idx)),
         ("Close Others", "", tab_count > 1, UiCommand::CloseTabs(TabScope::Others(idx))),
@@ -336,6 +358,14 @@ fn tab_context_menu(ui: &mut Ui, idx: usize, tab_count: usize, commands: &mut Ve
             ui.close();
         }
     }
+    ui.separator();
+    file_location_menu(
+        ui,
+        &tab.repo_root,
+        tab.source.file_path(),
+        tab.source.shows_working_copy(),
+        commands,
+    );
 }
 
 fn show_tab_subheader(

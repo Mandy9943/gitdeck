@@ -10,6 +10,7 @@ use crate::config::AppConfig;
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
 use crate::theme;
 use crate::ui::diff_view;
+use crate::ui::image_view::ImageTabState;
 use crate::ui::graph;
 use crate::ui::modals;
 use crate::ui::sidebar;
@@ -447,6 +448,7 @@ impl GitDeckApp {
                                     tab.mode = TabMode::Diff;
                                 }
 
+                                tab.image = payload.image.map(|preview| ImageTabState::from(*preview));
                                 tab.doc = Some(payload.doc);
                                 if tab.search_open && !tab.search_query.is_empty() {
                                     diff_view::recompute_search_matches(
@@ -543,6 +545,10 @@ impl GitDeckApp {
                     self.request_open_workspace(path);
                 }
                 WorkerEvent::FolderPicked(None) => {}
+                WorkerEvent::OpenFileFinished(Ok(())) => {}
+                WorkerEvent::OpenFileFinished(Err(err)) => {
+                    self.push_toast("Could not open file".to_owned(), Some(err), true);
+                }
                 WorkerEvent::RepoFsChanged(repo_root) => {
                     let is_enabled = self
                         .repos
@@ -812,6 +818,17 @@ impl GitDeckApp {
                 }
                 UiCommand::ShowErrorDetails { title, details } => {
                     self.modal = Some(ModalState::ErrorDetails { title, details });
+                }
+                UiCommand::OpenFile {
+                    repo_root,
+                    path,
+                    target,
+                } => {
+                    self.worker.send(WorkerRequest::OpenFile {
+                        repo_root,
+                        path,
+                        target,
+                    });
                 }
             }
         }

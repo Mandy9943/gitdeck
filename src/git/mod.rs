@@ -262,6 +262,11 @@ impl DiffSource {
     pub fn is_working_tree_editable(&self) -> bool {
         matches!(self, Self::Unstaged { .. } | Self::Untracked { .. })
     }
+
+    /// False for historical versions: the file on disk may differ from what the tab shows.
+    pub fn shows_working_copy(&self) -> bool {
+        !matches!(self, Self::CommitFile { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

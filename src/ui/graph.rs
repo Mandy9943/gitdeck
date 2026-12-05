@@ -9,7 +9,7 @@ use egui::{
 use crate::git::{CommitNode, DiffSource, GitRef, RefKind};
 use crate::theme;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::{CommitFilesState, RepoUiState, UiCommand, section_label};
+use crate::ui::{CommitFilesState, RepoUiState, UiCommand, file_location_menu, section_label};
 
 const LANE_SPACING: f32 = 12.0;
 const ROW_HEIGHT: f32 = 24.0;
@@ -396,6 +396,15 @@ fn show_graph_section(
                                                     start_in_edit: false,
                                                 });
                                             }
+                                            row_resp.context_menu(|ui| {
+                                                file_location_menu(
+                                                    ui,
+                                                    &selected_root,
+                                                    &f.path,
+                                                    false,
+                                                    commands,
+                                                );
+                                            });
                                         }
                                     }
                                 }

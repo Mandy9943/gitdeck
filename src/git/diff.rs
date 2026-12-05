@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use similar::{ChangeTag, DiffOp, InlineChangeOptions, TextDiff};
 
 use super::runner::run_git_read;
+use crate::media;
 use super::{
     DiffDocument, DiffLineKind, DiffRow, DiffSideLine, DiffSource, InlineRow, InlineSpan,
     resolve_repo_path,
@@ -19,6 +20,8 @@ pub struct LoadedDiff {
     pub left_raw: String,
     pub right_raw: String,
     pub editor_seed: Option<String>,
+    /// Raw (before, after) bytes when the file is an image to preview.
+    pub image_bytes: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 pub fn is_binary_bytes(bytes: &[u8]) -> bool {
@@ -128,16 +131,23 @@ fn estimate_source_sizes(
 pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<LoadedDiff, String> {
     let file_path = source.file_path().to_owned();
     let (title, subtitle) = source_labels(&source);
+    let is_image = media::is_image_path(&file_path);
+    let auto_load_limit = if is_image {
+        media::MAX_IMAGE_BYTES
+    } else {
+        MAX_AUTO_DIFF_BYTES
+    };
 
     if !force_large {
         let (estimated_bytes, _) = estimate_source_sizes(repo, &source)?;
-        if estimated_bytes > MAX_AUTO_DIFF_BYTES as u64 {
-            let is_binary = match &source {
-                DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
-                    probe_working_file_binary(repo, path)
-                }
-                _ => false,
-            };
+        if estimated_bytes > auto_load_limit as u64 {
+            let is_binary = is_image
+                || match &source {
+                    DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
+                        probe_working_file_binary(repo, path)
+                    }
+                    _ => false,
+                };
             return Ok(LoadedDiff {
                 doc: DiffDocument {
                     title,
@@ -159,6 +169,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
                 left_raw: String::new(),
                 right_raw: String::new(),
                 editor_seed: None,
+                image_bytes: None,
             });
         }
     }
@@ -205,8 +216,8 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
     };
 
     let file_size_bytes = left_bytes.len().max(right_bytes.len()) as u64;
-    let is_binary = is_binary_bytes(&left_bytes) || is_binary_bytes(&right_bytes);
-    let is_too_large = !force_large && (file_size_bytes as usize > MAX_AUTO_DIFF_BYTES);
+    let is_binary = is_image || is_binary_bytes(&left_bytes) || is_binary_bytes(&right_bytes);
+    let is_too_large = !force_large && (file_size_bytes as usize > auto_load_limit);
     let right_is_utf8 = std::str::from_utf8(&right_bytes).is_ok();
     let is_valid_utf8 = std::str::from_utf8(&left_bytes).is_ok() && right_is_utf8;
 
@@ -232,6 +243,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
             left_raw: String::new(),
             right_raw: String::new(),
             editor_seed: None,
+            image_bytes: (is_image && !is_too_large).then_some((left_bytes, right_bytes)),
         });
     }
 
@@ -260,6 +272,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         left_raw: left,
         right_raw: right,
         editor_seed,
+        image_bytes: None,
     })
 }
 
