@@ -94,7 +94,7 @@ fn estimate_source_sizes(
     source: &DiffSource,
 ) -> Result<(u64, Option<&'static str>), String> {
     let max_size = match source {
-        DiffSource::Unstaged { path } => {
+        DiffSource::Unstaged { path } | DiffSource::WorkingFile { path } => {
             let idx_size = git_object_size(repo, &format!(":0:{path}"))?;
             let left_size = match idx_size {
                 Some(s) => s,
@@ -142,12 +142,9 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         let (estimated_bytes, _) = estimate_source_sizes(repo, &source)?;
         if estimated_bytes > auto_load_limit as u64 {
             let is_binary = is_image
-                || match &source {
-                    DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
-                        probe_working_file_binary(repo, path)
-                    }
-                    _ => false,
-                };
+                || source
+                    .working_path()
+                    .is_some_and(|path| probe_working_file_binary(repo, path));
             return Ok(LoadedDiff {
                 doc: DiffDocument {
                     title,
@@ -175,7 +172,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
     }
 
     let (left_bytes, right_bytes) = match &source {
-        DiffSource::Unstaged { path } => {
+        DiffSource::Unstaged { path } | DiffSource::WorkingFile { path } => {
             let left = match read_git_object_optional(repo, &format!(":0:{path}"))? {
                 Some(b) => b,
                 None => read_git_object_optional(repo, &format!("HEAD:{path}"))?.unwrap_or_default(),
@@ -286,6 +283,9 @@ fn source_labels(source: &DiffSource) -> (String, String) {
             "HEAD <-> Staged Index".to_owned(),
         ),
         DiffSource::Untracked { path } => (file_name_or_path(path), "Untracked File".to_owned()),
+        DiffSource::WorkingFile { path } => {
+            (file_name_or_path(path), "Working Tree File".to_owned())
+        }
         DiffSource::CommitFile {
             hash,
             parent_hash,

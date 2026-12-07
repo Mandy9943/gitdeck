@@ -1,0 +1,66 @@
+use std::fs::{self, OpenOptions};
+use std::path::Path;
+
+use super::resolve_repo_path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+pub fn join_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn reject_git_internals(rel_path: &str) -> Result<(), String> {
+    if Path::new(rel_path).components().any(|c| c.as_os_str() == ".git") {
+        return Err(format!("'{rel_path}' is inside .git"));
+    }
+    Ok(())
+}
+
+/// Lists one working-tree directory (`""` is the repo root), directories first.
+/// Git-ignored entries are included; only `.git` itself is hidden.
+pub fn list_dir(repo: &Path, rel_dir: &str) -> Result<Vec<DirEntry>, String> {
+    reject_git_internals(rel_dir)?;
+    let full = if rel_dir.is_empty() {
+        repo.to_path_buf()
+    } else {
+        resolve_repo_path(repo, rel_dir, false)?
+    };
+    let reader =
+        fs::read_dir(&full).map_err(|e| format!("Failed to read {}: {e}", full.display()))?;
+
+    let mut entries = Vec::new();
+    for item in reader {
+        let item = item.map_err(|e| format!("Failed to read {}: {e}", full.display()))?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        // file_type() does not follow symlinks, so a linked directory is listed as a
+        // file and can never be expanded outside the repo.
+        let is_dir = item.file_type().is_ok_and(|t| t.is_dir());
+        entries.push(DirEntry { name, is_dir });
+    }
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+    Ok(entries)
+}
+
+/// Creates an empty file inside `repo`. Fails if it already exists, so an existing
+/// file is never truncated.
+pub fn create_file(repo: &Path, rel_path: &str) -> Result<(), String> {
+    reject_git_internals(rel_path)?;
+    let full = resolve_repo_path(repo, rel_path, false)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&full)
+        .map(|_| ())
+        .map_err(|e| format!("Failed to create {}: {e}", full.display()))
+}

@@ -7,7 +7,7 @@ use eframe::CreationContext;
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke};
 
 use crate::config::AppConfig;
-use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
+use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path, worktree};
 use crate::theme;
 use crate::ui::diff_view;
 use crate::ui::image_view::ImageTabState;
@@ -16,7 +16,7 @@ use crate::ui::modals;
 use crate::ui::sidebar;
 use crate::ui::toolbar;
 use crate::ui::{
-    CommitFilesState, EditorBuffer, ModalState, OpenTab, RepoUiState, TabMode, TabScope, Toast,
+    CommitFilesState, DirListing, EditorBuffer, ModalState, OpenTab, RepoUiState, TabMode, TabScope, Toast,
     UiCommand,
 };
 use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, WorkspaceWatcher};
@@ -307,6 +307,7 @@ impl GitDeckApp {
                 DiffSource::Unstaged { .. }
                     | DiffSource::Staged { .. }
                     | DiffSource::Untracked { .. }
+                    | DiffSource::WorkingFile { .. }
             ) && !tab.is_dirty()
             {
                 self.worker.send(WorkerRequest::LoadDiff {
@@ -316,6 +317,53 @@ impl GitDeckApp {
                     source: tab.source.clone(),
                     force_large: false,
                 });
+            }
+        }
+    }
+
+    /// Reloads the root and every expanded directory of a visible file tree, and
+    /// drops the listings of collapsed ones.
+    fn refresh_file_tree(&mut self, repo_root: &Path) {
+        let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) else {
+            return;
+        };
+        let tree = &mut repo.files;
+        if !tree.visible {
+            return;
+        }
+        tree.dirs
+            .retain(|dir, _| dir.is_empty() || tree.expanded.contains(dir));
+        let wanted = std::iter::once(String::new()).chain(tree.expanded.iter().cloned());
+        for dir in wanted {
+            // A listing already on screen stays until its replacement arrives.
+            tree.dirs.entry(dir.clone()).or_insert(DirListing::Loading);
+            self.worker.send(WorkerRequest::ListDir {
+                generation: self.generation,
+                repo_root: repo_root.to_path_buf(),
+                dir,
+            });
+        }
+    }
+
+    fn create_file(&mut self, repo_root: PathBuf, path: String) {
+        let Some(repo) = self.repos.iter().find(|r| r.entry.root == repo_root) else {
+            return;
+        };
+        let repo_name = repo.entry.name.clone();
+        match worktree::create_file(&repo_root, &path) {
+            Ok(()) => {
+                self.refresh_file_tree(&repo_root);
+                self.refresh_repo_status(&repo_root);
+                self.open_or_focus_tab(
+                    repo_root,
+                    repo_name,
+                    DiffSource::WorkingFile { path },
+                    false,
+                    true,
+                );
+            }
+            Err(err) => {
+                self.push_toast(format!("Could not create {path}"), Some(err), true);
             }
         }
     }
@@ -560,6 +608,33 @@ impl GitDeckApp {
                             self.request_log(&repo_root, false);
                         }
                         self.refresh_open_working_tabs(Some(&repo_root));
+                        self.refresh_file_tree(&repo_root);
+                    }
+                }
+                WorkerEvent::DirListed {
+                    generation,
+                    repo_root,
+                    dir,
+                    result,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
+                        match result {
+                            Ok(entries) => {
+                                repo.files.dirs.insert(dir, DirListing::Loaded(entries));
+                            }
+                            // A subdirectory that stopped being listable (deleted,
+                            // renamed) collapses instead of leaving a stuck error row.
+                            Err(_) if !dir.is_empty() => {
+                                repo.files.expanded.remove(&dir);
+                                repo.files.dirs.remove(&dir);
+                            }
+                            Err(err) => {
+                                repo.files.dirs.insert(dir, DirListing::Error(err));
+                            }
+                        }
                     }
                 }
             }
@@ -617,6 +692,7 @@ impl GitDeckApp {
                         self.request_log(&repo_root, false);
                     }
                     self.refresh_open_working_tabs(Some(&repo_root));
+                    self.refresh_file_tree(&repo_root);
                 }
                 UiCommand::SetRepoEnabled { repo_root, enabled } => {
                     if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
@@ -830,6 +906,35 @@ impl GitDeckApp {
                         target,
                     });
                 }
+                UiCommand::ToggleFileTree(repo_root) => {
+                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
+                        repo.files.visible = !repo.files.visible;
+                    }
+                    self.refresh_file_tree(&repo_root);
+                }
+                UiCommand::ToggleTreeDir { repo_root, dir } => {
+                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root)
+                        && !repo.files.expanded.remove(&dir)
+                    {
+                        repo.files.expanded.insert(dir.clone());
+                        repo.files.dirs.insert(dir.clone(), DirListing::Loading);
+                        self.worker.send(WorkerRequest::ListDir {
+                            generation: self.generation,
+                            repo_root,
+                            dir,
+                        });
+                    }
+                }
+                UiCommand::RequestNewFile { repo_root, dir } => {
+                    self.modal = Some(ModalState::NewFile {
+                        repo_root,
+                        dir,
+                        name: String::new(),
+                    });
+                }
+                UiCommand::CreateFile { repo_root, path } => {
+                    self.create_file(repo_root, path);
+                }
             }
         }
 
@@ -907,45 +1012,47 @@ impl GitDeckApp {
         force_large: bool,
         start_in_edit: bool,
     ) {
-        if !force_large
-            && let Some(idx) = self
-                .tabs
-                .iter()
-                .position(|t| t.repo_root == repo_root && t.source == source)
-        {
+        let existing = self
+            .tabs
+            .iter()
+            .position(|t| t.repo_root == repo_root && same_tab_target(&t.source, &source));
+
+        if !force_large && let Some(idx) = existing {
             self.active_tab = Some(idx);
             let tab = &mut self.tabs[idx];
             if start_in_edit && tab.editor.is_some() {
                 tab.mode = TabMode::Edit;
             }
-            if tab.error.is_some() && !tab.loading {
+            // A tab opened from the file tree takes the git source once the file is
+            // opened from the changes list, so it gains the stage/discard actions.
+            let adopt_source =
+                tab.source != source && !matches!(source, DiffSource::WorkingFile { .. });
+            if adopt_source {
+                tab.source = source;
+            }
+            if adopt_source || (tab.error.is_some() && !tab.loading) {
                 tab.loading = true;
                 tab.error = None;
                 self.worker.send(WorkerRequest::LoadDiff {
                     generation: self.generation,
                     tab_id: tab.id,
                     repo_root,
-                    source,
+                    source: tab.source.clone(),
                     force_large: false,
                 });
             }
             return;
         }
 
-        if force_large
-            && let Some(idx) = self
-                .tabs
-                .iter()
-                .position(|t| t.repo_root == repo_root && t.source == source)
-        {
-            self.tabs[idx].loading = true;
-            let tab_id = self.tabs[idx].id;
+        if let Some(idx) = existing {
+            let tab = &mut self.tabs[idx];
+            tab.loading = true;
             self.active_tab = Some(idx);
             self.worker.send(WorkerRequest::LoadDiff {
                 generation: self.generation,
-                tab_id,
+                tab_id: tab.id,
                 repo_root,
-                source,
+                source: tab.source.clone(),
                 force_large: true,
             });
             return;
@@ -1172,6 +1279,18 @@ impl GitDeckApp {
                     });
                 });
             });
+    }
+}
+
+/// The changes list and the file tree address the same file on disk through
+/// different sources; both must land on one tab so there is a single edit buffer.
+fn same_tab_target(open: &DiffSource, requested: &DiffSource) -> bool {
+    if open == requested {
+        return true;
+    }
+    match (open.working_path(), requested.working_path()) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 

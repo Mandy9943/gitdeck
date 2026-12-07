@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitdeck::git::{
-    ChangeKind, DiffSource, actions, diff, discovery, log, status,
+    ChangeKind, DiffSource, actions, diff, discovery, log, status, worktree,
 };
 
 struct TempWorkspace {
@@ -183,4 +183,48 @@ fn multi_repo_end_to_end_workflow() {
     let st_main = status::get_repo_status(&backend).unwrap();
     assert_eq!(st_main.branch, "main");
     assert!(!st_main.has_changes());
+}
+
+#[test]
+fn file_tree_reaches_ignored_files_and_creates_only_inside_repo() {
+    let ws = TempWorkspace::new("filetree");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+    fs::write(repo.join(".env"), "API_URL=http://localhost\n").unwrap();
+    fs::write(repo.join("Zeta.txt"), "z\n").unwrap();
+
+    let names: Vec<String> = worktree::list_dir(&repo, "")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["src", ".env", ".gitignore", "Zeta.txt"]);
+
+    let ignored = diff::load_diff(
+        &repo,
+        DiffSource::WorkingFile {
+            path: ".env".to_owned(),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        ignored.editor_seed.as_deref(),
+        Some("API_URL=http://localhost\n")
+    );
+
+    worktree::create_file(&repo, "src/settings.toml").unwrap();
+    assert_eq!(fs::read(repo.join("src/settings.toml")).unwrap(), b"");
+
+    assert!(worktree::create_file(&repo, "Zeta.txt").is_err());
+    assert_eq!(fs::read(repo.join("Zeta.txt")).unwrap(), b"z\n");
+
+    assert!(worktree::create_file(&repo, "../escaped.txt").is_err());
+    assert!(!ws.path.join("escaped.txt").exists());
+
+    assert!(worktree::create_file(&repo, ".git/hooks/pre-commit").is_err());
+    assert!(!repo.join(".git/hooks/pre-commit").exists());
 }

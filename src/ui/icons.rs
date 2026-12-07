@@ -14,6 +14,7 @@ pub enum Glyph {
     Close,
     ChevronRight,
     ChevronDown,
+    Folder,
 }
 
 pub fn paint_file_icon(ui: &mut Ui, path: &str) {
@@ -274,6 +275,19 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
         Glyph::ChevronDown => {
             painter.line_segment([pos2(c.x - 3.5, c.y - 2.0), pos2(c.x, c.y + 2.0)], s);
             painter.line_segment([pos2(c.x, c.y + 2.0), pos2(c.x + 3.5, c.y - 2.0)], s);
+        }
+        Glyph::Folder => {
+            let w = (rect.width() * 0.5).max(4.5);
+            let h = (rect.height() * 0.36).max(3.5);
+            let tab = [
+                pos2(c.x - w, c.y - h + 1.5),
+                pos2(c.x - w, c.y - h),
+                pos2(c.x - w * 0.2, c.y - h),
+                pos2(c.x, c.y - h + 1.5),
+            ];
+            painter.line(tab.to_vec(), s);
+            let body = Rect::from_min_max(pos2(c.x - w, c.y - h + 1.5), pos2(c.x + w, c.y + h));
+            painter.rect_stroke(body, CornerRadius::same(1), s, egui::StrokeKind::Middle);
         }
     }
 }

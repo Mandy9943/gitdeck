@@ -1,6 +1,7 @@
 use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
 
 use crate::git::ChangeKind;
+use crate::git::worktree::join_rel;
 use crate::theme;
 use crate::ui::{ModalState, UiCommand};
 use crate::worker::GitActionKind;
@@ -297,6 +298,65 @@ pub fn show_modals(
                                 name: name.trim().to_owned(),
                                 base: base_opt,
                             },
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::NewFile {
+            repo_root,
+            dir,
+            name,
+        } => {
+            let resp = Modal::new(Id::unique("new_file_modal")).show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.label(
+                    RichText::new("New File")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(8.0);
+                let location = if dir.is_empty() {
+                    "File name (in repository root):".to_owned()
+                } else {
+                    format!("File name (in {dir}/):")
+                };
+                ui.label(RichText::new(location).small());
+                let name_resp = ui.add(
+                    TextEdit::singleline(name)
+                        .desired_width(340.0)
+                        .hint_text(".env.local"),
+                );
+                let enter = name_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                name_resp.request_focus();
+                ui.add_space(12.0);
+
+                let valid = !name.trim().is_empty();
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            valid,
+                            egui::Button::new(RichText::new("Create File").color(theme::ON_ACCENT))
+                                .fill(if valid {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BG_INPUT
+                                }),
+                        )
+                        .clicked()
+                        || (valid && enter)
+                    {
+                        commands.push(UiCommand::CreateFile {
+                            repo_root: repo_root.clone(),
+                            path: join_rel(dir, name.trim()),
                         });
                         close = true;
                     }

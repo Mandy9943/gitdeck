@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod log;
 pub mod runner;
 pub mod status;
+pub mod worktree;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -247,6 +248,11 @@ pub enum DiffSource {
         path: String,
         orig_path: Option<String>,
     },
+    /// A working-tree file opened from the file tree, whatever its git status
+    /// (clean, ignored, untracked or modified).
+    WorkingFile {
+        path: String,
+    },
 }
 
 impl DiffSource {
@@ -255,12 +261,23 @@ impl DiffSource {
             Self::Unstaged { path }
             | Self::Staged { path, .. }
             | Self::Untracked { path }
-            | Self::CommitFile { path, .. } => path,
+            | Self::CommitFile { path, .. }
+            | Self::WorkingFile { path } => path,
+        }
+    }
+
+    /// Path of the file on disk when the tab's right side is the working copy.
+    pub fn working_path(&self) -> Option<&str> {
+        match self {
+            Self::Unstaged { path } | Self::Untracked { path } | Self::WorkingFile { path } => {
+                Some(path)
+            }
+            Self::Staged { .. } | Self::CommitFile { .. } => None,
         }
     }
 
     pub fn is_working_tree_editable(&self) -> bool {
-        matches!(self, Self::Unstaged { .. } | Self::Untracked { .. })
+        self.working_path().is_some()
     }
 
     /// False for historical versions: the file on disk may differ from what the tab shows.

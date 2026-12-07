@@ -13,7 +13,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use crate::desktop;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoStatus, actions,
-    diff, discovery, log, resolve_repo_path, status,
+    diff, discovery, log, resolve_repo_path, status, worktree,
 };
 use crate::highlight;
 use gitdeck::media::{self, ImagePreview};
@@ -133,6 +133,11 @@ pub enum WorkerRequest {
         path: String,
         target: OpenTarget,
     },
+    ListDir {
+        generation: u64,
+        repo_root: PathBuf,
+        dir: String,
+    },
 }
 
 #[derive(Debug)]
@@ -182,6 +187,12 @@ pub enum WorkerEvent {
     FolderPicked(Option<PathBuf>),
     OpenFileFinished(Result<(), String>),
     RepoFsChanged(PathBuf),
+    DirListed {
+        generation: u64,
+        repo_root: PathBuf,
+        dir: String,
+        result: Result<Vec<worktree::DirEntry>, String>,
+    },
 }
 
 pub struct WorkerHandle {
@@ -406,6 +417,19 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             path,
             target,
         } => WorkerEvent::OpenFileFinished(open_repo_file(&repo_root, &path, target)),
+        WorkerRequest::ListDir {
+            generation,
+            repo_root,
+            dir,
+        } => {
+            let result = worktree::list_dir(&repo_root, &dir);
+            WorkerEvent::DirListed {
+                generation,
+                repo_root,
+                dir,
+                result,
+            }
+        }
     }
 }
 

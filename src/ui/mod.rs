@@ -7,7 +7,7 @@ pub mod modals;
 pub mod sidebar;
 pub mod toolbar;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use egui::{Color32, Galley, RichText, Ui};
 
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
+    worktree::DirEntry,
 };
 use crate::highlight;
 use crate::theme;
@@ -90,6 +91,35 @@ pub enum UiCommand {
         path: String,
         target: OpenTarget,
     },
+    ToggleFileTree(PathBuf),
+    ToggleTreeDir {
+        repo_root: PathBuf,
+        dir: String,
+    },
+    RequestNewFile {
+        repo_root: PathBuf,
+        dir: String,
+    },
+    CreateFile {
+        repo_root: PathBuf,
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum DirListing {
+    Loading,
+    Loaded(Vec<DirEntry>),
+    Error(String),
+}
+
+/// Browsable working tree of one repo. Hidden until the user asks for it.
+#[derive(Debug, Clone, Default)]
+pub struct FileTreeState {
+    pub visible: bool,
+    /// Listings keyed by repo-relative directory (`""` is the repo root).
+    pub dirs: HashMap<String, DirListing>,
+    pub expanded: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +172,7 @@ pub struct RepoUiState {
     pub branches: Vec<BranchInfo>,
     pub branches_loading: bool,
     pub graph: RepoGraphState,
+    pub files: FileTreeState,
 }
 
 impl RepoUiState {
@@ -155,6 +186,7 @@ impl RepoUiState {
             branches: Vec::new(),
             branches_loading: false,
             graph: RepoGraphState::default(),
+            files: FileTreeState::default(),
         }
     }
 }
@@ -400,6 +432,11 @@ pub enum ModalState {
     ErrorDetails {
         title: String,
         details: String,
+    },
+    NewFile {
+        repo_root: PathBuf,
+        dir: String,
+        name: String,
     },
 }
 
