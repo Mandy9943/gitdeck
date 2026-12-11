@@ -27,6 +27,7 @@ pub fn show_sidebar(
     active_repo_root: Option<&Path>,
     only_changed_repos: &mut bool,
     sidebar_width: &mut f32,
+    workspace: Option<&Path>,
     agents: &HashMap<PathBuf, Vec<Terminal>>,
     commands: &mut Vec<UiCommand>,
 ) {
@@ -65,6 +66,10 @@ pub fn show_sidebar(
                 });
             });
             ui.add_space(4.0);
+            if let Some(workspace) = workspace {
+                show_workspace_card(ui, workspace, agents, commands);
+                ui.add_space(8.0);
+            }
 
             ScrollArea::vertical()
                 .id_salt("repo_cards_scroll")
@@ -312,6 +317,48 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
         })
         .response
         .on_hover_text(format!("Herdr: most urgent is {}", theme::agent_state_label(worst)));
+}
+
+/// The opened folder itself: where an orchestrator agent usually runs, above its repos.
+fn show_workspace_card(
+    ui: &mut Ui,
+    workspace: &Path,
+    agents: &HashMap<PathBuf, Vec<Terminal>>,
+    commands: &mut Vec<UiCommand>,
+) {
+    let workspace_agents = agents.get(workspace).map(Vec::as_slice).unwrap_or_default();
+    Frame::NONE
+        .fill(theme::BG_RAISED)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let name = workspace
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| workspace.display().to_string());
+                ui.label(RichText::new(name).color(theme::TEXT_BRIGHT));
+                ui.label(RichText::new("workspace").small().color(theme::TEXT_MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icons::glyph_button(
+                        ui,
+                        Glyph::Plus,
+                        vec2(18.0, 18.0),
+                        theme::TEXT_MUTED,
+                        "New Herdr agent in this folder or a subfolder",
+                    )
+                    .clicked()
+                    {
+                        commands.push(UiCommand::OpenNewAgentModal(workspace.to_path_buf()));
+                    }
+                });
+            });
+            if !workspace_agents.is_empty() {
+                show_repo_card_agents(ui, workspace_agents, commands);
+            }
+        });
 }
 
 fn show_repo_card_agents(ui: &mut Ui, agents: &[Terminal], commands: &mut Vec<UiCommand>) {

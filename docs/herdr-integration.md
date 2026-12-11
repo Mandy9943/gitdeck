@@ -71,6 +71,11 @@ Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Event
 - Convención `herdr.seen=<turn>` (`herdr-app/docs/labels.md`): "terminado" si
   `turn > herdr.seen`; escribirlo solo para subirlo, una vez por turno, cuando el
   agente está realmente a la vista. GitDeck no escribe ningún otro label.
+- **Carpeta del workspace como raíz.** Además de los repos, la carpeta abierta en
+  GitDeck es una raíz más: un agente orquestador corriendo en la carpeta padre (que
+  no es repo) aparece en la tarjeta del workspace, arriba de los repos. El modal de
+  nuevo agente deja elegir cualquier carpeta; Herdr usa el espacio cuyo `folder`
+  coincide o crea uno con el nombre del repo o de la carpeta.
 - **Claude Code no reporta OSC 7501** (verificado el 2026-12-11: `status` null,
   `turn 0`). GitDeck cuenta como agente a toda terminal que reporta estado o cuyo
   programa (`foreground.name` o `argv[0]`) es un agente conocido (`KNOWN_AGENTS` en

@@ -339,7 +339,10 @@ impl GitDeckApp {
     }
 
     fn regroup_agents(&mut self) {
-        let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
+        // The workspace folder is a root too, so an orchestrator agent started in the
+        // parent folder (not a repo) still has a place; repos nested in it win.
+        let mut roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
+        roots.extend(self.workspace.clone());
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
     }
 
@@ -831,27 +834,25 @@ impl GitDeckApp {
 
         for cmd in commands {
             match cmd {
-                UiCommand::OpenNewAgentModal(repo_root) => {
+                UiCommand::OpenNewAgentModal(folder) => {
                     self.modal = Some(ModalState::NewAgent {
-                        repo_root,
+                        folder: folder.display().to_string(),
                         program: "claude".to_owned(),
                         task: String::new(),
                     });
                 }
-                UiCommand::LaunchAgent {
-                    repo_root,
-                    argv,
-                    task,
-                } => {
+                UiCommand::LaunchAgent { folder, argv, task } => {
+                    // Herdr names a new space after it: the repo's name, else the folder's.
                     let repo_name = self
                         .repos
                         .iter()
-                        .find(|r| r.entry.root == repo_root)
+                        .find(|r| r.entry.root == folder)
                         .map(|r| r.entry.name.clone())
+                        .or_else(|| folder.file_name().map(|n| n.to_string_lossy().into_owned()))
                         .unwrap_or_default();
                     self.herdr.request(HerdrRequest::LaunchAgent {
                         repo_name,
-                        folder: repo_root,
+                        folder,
                         argv,
                         task,
                     });
@@ -1643,6 +1644,7 @@ impl eframe::App for GitDeckApp {
             self.active_repo_root.as_deref(),
             &mut self.only_changed_repos,
             &mut self.config.sidebar_width,
+            self.workspace.as_deref(),
             &self.herdr_agents,
             &mut commands,
         );

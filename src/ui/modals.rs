@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
 
 use crate::git::ChangeKind;
@@ -355,7 +357,7 @@ pub fn show_modals(
             }
         }
         ModalState::NewAgent {
-            repo_root,
+            folder,
             program,
             task,
         } => {
@@ -368,12 +370,18 @@ pub fn show_modals(
                         .color(theme::TEXT_BRIGHT),
                 );
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("Starts in {}", repo_root.display()))
-                        .small()
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.add_space(8.0);
+                ui.label(RichText::new("Folder:").small());
+                ui.add(TextEdit::singleline(folder).desired_width(400.0));
+                let folder_path = PathBuf::from(folder.trim());
+                let folder_ok = folder_path.is_dir();
+                if !folder_ok {
+                    ui.label(
+                        RichText::new("Not an existing folder")
+                            .small()
+                            .color(theme::STATUS_ERROR),
+                    );
+                }
+                ui.add_space(6.0);
                 ui.label(RichText::new("Program:").small());
                 let program_resp =
                     ui.add(TextEdit::singleline(program).desired_width(400.0).hint_text("claude"));
@@ -391,7 +399,7 @@ pub fn show_modals(
                 ui.add_space(12.0);
 
                 let argv: Vec<String> = program.split_whitespace().map(str::to_owned).collect();
-                let valid = !argv.is_empty();
+                let valid = !argv.is_empty() && folder_ok;
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         close = true;
@@ -405,7 +413,7 @@ pub fn show_modals(
                         .clicked()
                     {
                         commands.push(UiCommand::LaunchAgent {
-                            repo_root: repo_root.clone(),
+                            folder: folder_path.clone(),
                             argv,
                             task: Some(task.trim().to_owned()).filter(|t| !t.is_empty()),
                         });

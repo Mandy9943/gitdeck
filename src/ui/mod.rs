@@ -53,7 +53,7 @@ pub enum UiCommand {
     AgentSendCancelled(String),
     AgentFocusInHerdr(String),
     LaunchAgent {
-        repo_root: PathBuf,
+        folder: PathBuf,
         argv: Vec<String>,
         task: Option<String>,
     },
@@ -444,7 +444,7 @@ pub enum ModalState {
         msg: Option<String>,
     },
     NewAgent {
-        repo_root: PathBuf,
+        folder: String,
         program: String,
         task: String,
     },
