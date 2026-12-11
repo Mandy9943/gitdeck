@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
 
 use crate::git::ChangeKind;
@@ -298,6 +300,75 @@ pub fn show_modals(
                                 name: name.trim().to_owned(),
                                 base: base_opt,
                             },
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::NewAgent {
+            folder,
+            program,
+            task,
+        } => {
+            let resp = Modal::new(Id::unique("new_agent_modal")).show(ctx, |ui| {
+                ui.set_min_width(420.0);
+                ui.label(
+                    RichText::new("New Herdr Agent")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new("Folder:").small());
+                ui.add(TextEdit::singleline(folder).desired_width(400.0));
+                let folder_path = PathBuf::from(folder.trim());
+                let folder_ok = folder_path.is_dir();
+                if !folder_ok {
+                    ui.label(
+                        RichText::new("Not an existing folder")
+                            .small()
+                            .color(theme::STATUS_ERROR),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Program:").small());
+                let program_resp =
+                    ui.add(TextEdit::singleline(program).desired_width(400.0).hint_text("claude"));
+                if ui.memory(|m| m.focused().is_none()) {
+                    program_resp.request_focus();
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("First message (optional):").small());
+                ui.add(
+                    TextEdit::multiline(task)
+                        .desired_width(400.0)
+                        .desired_rows(3)
+                        .hint_text("What should it work on?"),
+                );
+                ui.add_space(12.0);
+
+                let argv: Vec<String> = program.split_whitespace().map(str::to_owned).collect();
+                let valid = !argv.is_empty() && folder_ok;
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            valid,
+                            egui::Button::new(RichText::new("Launch").color(theme::ON_ACCENT))
+                                .fill(if valid { theme::ACCENT } else { theme::BG_INPUT }),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::LaunchAgent {
+                            folder: folder_path.clone(),
+                            argv,
+                            task: Some(task.trim().to_owned()).filter(|t| !t.is_empty()),
                         });
                         close = true;
                     }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,12 +6,18 @@ use std::time::{Duration, Instant};
 use eframe::CreationContext;
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke};
 
+use gitdeck::herdr::model::{AgentState, Terminal, agents_by_repo};
+
 use crate::config::AppConfig;
+use crate::herdr_watch::AgentWatch;
+use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
 use crate::theme;
 use crate::ui::diff_view;
 use crate::ui::image_view::ImageTabState;
+use crate::ui::agent_term;
+use crate::ui::agent_view::{self, AgentTabState};
 use crate::ui::graph;
 use crate::ui::modals;
 use crate::ui::sidebar;
@@ -49,6 +55,11 @@ pub struct GitDeckApp {
     was_focused: bool,
     last_focus_refresh: Instant,
     layout_dirty: bool,
+    herdr: HerdrHandle,
+    herdr_conn: ConnState,
+    herdr_terminals: Vec<Terminal>,
+    herdr_agents: HashMap<PathBuf, Vec<Terminal>>,
+    agent_watch: AgentWatch,
 }
 
 impl GitDeckApp {
@@ -59,6 +70,7 @@ impl GitDeckApp {
 
         let config = AppConfig::load();
         let worker = WorkerHandle::new(cc.egui_ctx.clone());
+        let herdr = HerdrHandle::start(cc.egui_ctx.clone());
         let initial_ws = cli_workspace
             .filter(|p| p.exists())
             .or_else(|| config.last_workspace.clone().filter(|p| p.exists()));
@@ -89,6 +101,11 @@ impl GitDeckApp {
             was_focused: true,
             last_focus_refresh: Instant::now(),
             layout_dirty: false,
+            herdr,
+            herdr_conn: ConnState::Connecting,
+            herdr_terminals: Vec::new(),
+            herdr_agents: HashMap::new(),
+            agent_watch: AgentWatch::default(),
             config,
         };
 
@@ -201,6 +218,7 @@ impl GitDeckApp {
         for repo_root in added {
             self.refresh_repo_status(&repo_root);
         }
+        self.regroup_agents();
 
         // Whatever is left in `previous` is gone from disk. Its tabs can no longer load;
         // only the ones with unsaved edits stay, so that work is not thrown away.
@@ -225,6 +243,111 @@ impl GitDeckApp {
                 .map(|r| r.entry.root.clone());
             if let Some(active) = self.active_repo_root.clone() {
                 self.request_log(&active, false);
+            }
+        }
+    }
+
+    /// An agent tab whose terminal left the list keeps its last screen, marked finished;
+    /// a reconnect lists it again.
+    fn note_agent_changes(&mut self, next: &[Terminal]) {
+        for agent in self.tabs.iter_mut().filter_map(|t| t.agent.as_mut()) {
+            agent.finished = !next.iter().any(|t| t.address == agent.address);
+        }
+    }
+
+    fn open_agent_tab(&mut self, address: String) {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.agent.as_ref().is_some_and(|a| a.address == address))
+        {
+            self.active_tab = Some(idx);
+            return;
+        }
+        let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
+        let title = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
+        let (repo_root, repo_name) = self
+            .herdr_agents
+            .iter()
+            .find(|(_, list)| list.iter().any(|t| t.address == address))
+            .and_then(|(root, _)| self.repos.iter().find(|r| &r.entry.root == root))
+            .map(|r| (r.entry.root.clone(), r.entry.name.clone()))
+            .unwrap_or_default();
+
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        // Agent tabs reuse OpenTab; a CommitFile source keeps them out of working-tree reloads.
+        let source = DiffSource::CommitFile {
+            hash: "herdr-agent".to_owned(),
+            parent_hash: None,
+            path: address.clone(),
+            orig_path: None,
+        };
+        let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, false);
+        tab.title = title;
+        tab.subtitle = "Herdr agent".to_owned();
+        tab.loading = false;
+        tab.agent = Some(AgentTabState::new(address));
+        self.tabs.push(tab);
+        self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    fn tick_agent_tab(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let Some(agent) = tab.agent.as_mut() else {
+            return;
+        };
+        let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == agent.address)
+        else {
+            return;
+        };
+        if focused && let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {
+            agent.seen_written = Some(turn);
+            self.herdr.request(HerdrRequest::MarkSeen {
+                address: agent.address.clone(),
+                turn,
+            });
+        }
+    }
+
+    fn poll_agent_activity(&mut self, ctx: &egui::Context, window_focused: bool) {
+        let on_view = self
+            .active_tab
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.agent.as_ref())
+            .filter(|_| window_focused)
+            .map(|a| a.address.clone());
+        if self.agent_watch.poll(on_view.as_deref(), ctx) {
+            self.agent_watch.apply(&mut self.herdr_terminals);
+            self.regroup_agents();
+        }
+    }
+
+    fn regroup_agents(&mut self) {
+        // The workspace folder is a root too, so an orchestrator agent started in the
+        // parent folder (not a repo) still has a place; repos nested in it win.
+        let mut roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
+        roots.extend(self.workspace.clone());
+        self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
+    }
+
+    fn drain_herdr_events(&mut self, ctx: &egui::Context) {
+        while let Some(event) = self.herdr.try_recv() {
+            match event {
+                HerdrEvent::Conn(state) => self.herdr_conn = state,
+                HerdrEvent::Launched { address } => self.open_agent_tab(address),
+                HerdrEvent::Terminals(mut terminals) => {
+                    self.note_agent_changes(&terminals);
+                    self.agent_watch.sync(&terminals, ctx);
+                    self.agent_watch.apply(&mut terminals);
+                    self.herdr_terminals = terminals;
+                    self.regroup_agents();
+                }
+                HerdrEvent::Done { label } => self.push_toast(label, None, false),
+                HerdrEvent::Error { text } => self.push_toast(text, None, true),
             }
         }
     }
@@ -753,6 +876,40 @@ impl GitDeckApp {
 
         for cmd in commands {
             match cmd {
+                UiCommand::OpenNewAgentModal(folder) => {
+                    self.modal = Some(ModalState::NewAgent {
+                        folder: folder.display().to_string(),
+                        program: "claude".to_owned(),
+                        task: String::new(),
+                    });
+                }
+                UiCommand::LaunchAgent { folder, argv, task } => {
+                    // Herdr names a new space after it: the repo's name, else the folder's.
+                    let repo_name = self
+                        .repos
+                        .iter()
+                        .find(|r| r.entry.root == folder)
+                        .map(|r| r.entry.name.clone())
+                        .or_else(|| folder.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .unwrap_or_default();
+                    self.herdr.request(HerdrRequest::LaunchAgent {
+                        repo_name,
+                        folder,
+                        argv,
+                        task,
+                    });
+                }
+                UiCommand::OpenAgent { address } => self.open_agent_tab(address),
+                UiCommand::ToggleHistory => {
+                    self.config.history_visible = !self.config.history_visible;
+                    self.config.save();
+                }
+                UiCommand::AgentInterrupt(address) => {
+                    self.herdr.request(HerdrRequest::Interrupt { address });
+                }
+                UiCommand::AgentFocusInHerdr(address) => {
+                    self.herdr.request(HerdrRequest::FocusInHerdr { address });
+                }
                 UiCommand::PickFolder => {
                     self.worker.send(WorkerRequest::PickFolder {
                         initial_dir: self.workspace.clone(),
@@ -1235,10 +1392,18 @@ impl GitDeckApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, commands: &mut Vec<UiCommand>) {
-        if self.modal.is_some() {
+        // A focused agent terminal gets ctrl+w, ctrl+r and the rest as keys of its own.
+        let terminal_focused = agent_term::take_terminal_focus(ctx);
+        if self.modal.is_some() || terminal_focused {
             return;
         }
 
+        let ctrl_h = ctx.input(|i| {
+            i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H)
+        });
+        if ctrl_h {
+            commands.push(UiCommand::ToggleHistory);
+        }
         let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
             // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.
             let ctrl_any_w =
@@ -1282,6 +1447,37 @@ impl GitDeckApp {
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             tab.step_hunk(self.config.split_diff, alt_down);
+        }
+    }
+
+    fn herdr_status_text(&self) -> (String, Color32) {
+        match &self.herdr_conn {
+            ConnState::Connected { .. } => {
+                let agents: Vec<AgentState> = self
+                    .herdr_terminals
+                    .iter()
+                    .filter(|t| t.is_agent())
+                    .map(Terminal::agent_state)
+                    .collect();
+                let count = |state: AgentState| agents.iter().filter(|s| **s == state).count();
+                let needs_you = count(AgentState::NeedsYou);
+                let mut text = format!("Herdr ● {} agents", agents.len());
+                for (n, label) in [
+                    (needs_you, "need you"),
+                    (count(AgentState::Working), "working"),
+                    (count(AgentState::Done), "done"),
+                ] {
+                    if n > 0 {
+                        text.push_str(&format!(" · {n} {label}"));
+                    }
+                }
+                let color = if needs_you > 0 { theme::STATUS_ERROR } else { theme::STATUS_SUCCESS };
+                (text, color)
+            }
+            ConnState::Connecting => ("Herdr ○ connecting".to_owned(), theme::TEXT_MUTED),
+            ConnState::Disconnected => ("Herdr ○ offline".to_owned(), theme::TEXT_MUTED),
+            ConnState::Incompatible => ("Herdr ● incompatible version".to_owned(), theme::STATUS_MODIFIED),
+            ConnState::Denied => ("Herdr ● access denied".to_owned(), theme::STATUS_MODIFIED),
         }
     }
 
@@ -1347,6 +1543,29 @@ impl GitDeckApp {
                             Color32::TRANSPARENT,
                         );
                     }
+                    let (herdr_text, herdr_color) = self.herdr_status_text();
+                    segment(
+                        ui,
+                        RichText::new(herdr_text).color(herdr_color),
+                        Color32::TRANSPARENT,
+                    );
+                    let history_label = if self.config.history_visible {
+                        "History ▾"
+                    } else {
+                        "History ▸"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(history_label).small().color(theme::TEXT_PRIMARY),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Show or hide the History panel (ctrl+h)")
+                        .clicked()
+                    {
+                        commands.push(UiCommand::ToggleHistory);
+                    }
                     if let Some(tab) = active_tab {
                         segment(
                             ui,
@@ -1380,7 +1599,7 @@ impl GitDeckApp {
                             ui.add_space(10.0);
                             ui.label(
                                 RichText::new(
-                                    "ctrl+r refresh · ctrl+f find · alt+↓/↑ hunk · ctrl+w close",
+                                    "ctrl+r refresh · ctrl+f find · ctrl+h history · alt+↓/↑ hunk · ctrl+w close",
                                 )
                                 .small()
                                 .color(theme::TEXT_MUTED),
@@ -1441,6 +1660,9 @@ impl eframe::App for GitDeckApp {
         self.was_focused = focused;
 
         self.drain_worker_events(&ctx);
+        self.drain_herdr_events(&ctx);
+        self.poll_agent_activity(&ctx, focused);
+        self.tick_agent_tab(&ctx);
 
         let mut commands = Vec::new();
         self.handle_shortcuts(&ctx, &mut commands);
@@ -1471,17 +1693,20 @@ impl eframe::App for GitDeckApp {
             self.active_repo_root.as_deref(),
             &mut self.only_changed_repos,
             &mut self.config.sidebar_width,
+            &self.herdr_agents,
             &mut commands,
         );
 
-        graph::show_history_dock(
-            ui,
-            &mut self.repos,
-            self.active_repo_root.as_deref(),
-            &mut self.graph_section_open,
-            &mut self.config.history_height,
-            &mut commands,
-        );
+        if self.config.history_visible {
+            graph::show_history_dock(
+                ui,
+                &mut self.repos,
+                self.active_repo_root.as_deref(),
+                &mut self.graph_section_open,
+                &mut self.config.history_height,
+                &mut commands,
+            );
+        }
 
         diff_view::show_central_area(
             ui,
@@ -1491,6 +1716,7 @@ impl eframe::App for GitDeckApp {
             self.config.split_diff,
             self.config.font_size,
             &mut self.h_scroll,
+            &self.herdr_terminals,
             &mut commands,
         );
 

@@ -1,3 +1,5 @@
+pub mod agent_term;
+pub mod agent_view;
 pub mod diff_view;
 pub mod editor_view;
 pub mod graph;
@@ -16,6 +18,7 @@ use std::time::Instant;
 
 use egui::{Color32, Galley, RichText, Ui};
 
+use crate::ui::agent_view::AgentTabState;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
     worktree::{DirEntry, TreeRoot},
@@ -32,6 +35,18 @@ pub fn section_label(text: impl Into<String>) -> RichText {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     PickFolder,
+    OpenAgent {
+        address: String,
+    },
+    OpenNewAgentModal(PathBuf),
+    AgentInterrupt(String),
+    ToggleHistory,
+    AgentFocusInHerdr(String),
+    LaunchAgent {
+        folder: PathBuf,
+        argv: Vec<String>,
+        task: Option<String>,
+    },
     OpenWorkspace(PathBuf),
     ForceOpenWorkspace(PathBuf),
     RefreshAll,
@@ -318,6 +333,7 @@ pub struct OpenTab {
     pub subtitle: String,
     pub doc: Option<DiffDocument>,
     pub image: Option<ImageTabState>,
+    pub agent: Option<AgentTabState>,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     pub loading: bool,
@@ -336,6 +352,10 @@ pub struct OpenTab {
 }
 
 impl OpenTab {
+    pub fn is_file_tab(&self) -> bool {
+        self.agent.is_none()
+    }
+
     pub fn new_loading(
         id: u64,
         repo_root: PathBuf,
@@ -366,6 +386,7 @@ impl OpenTab {
             subtitle: "Loading...".to_owned(),
             doc: None,
             image: None,
+            agent: None,
             left_highlighted: Vec::new(),
             right_highlighted: Vec::new(),
             loading: true,
@@ -436,6 +457,11 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    NewAgent {
+        folder: String,
+        program: String,
+        task: String,
+    },
     ConfirmDiscard {
         repo_root: PathBuf,
         change: FileChange,

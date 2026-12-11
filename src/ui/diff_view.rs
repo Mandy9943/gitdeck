@@ -3,12 +3,15 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2, vec2,
 };
 
+use gitdeck::herdr::model::Terminal;
+
 use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow};
 use crate::highlight;
 use crate::theme;
 use crate::ui::editor_view;
 use crate::ui::image_view;
 use crate::ui::icons::{self, Glyph};
+use crate::ui::agent_view;
 use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
 use crate::worker::{GitActionKind, OpenTarget};
 
@@ -21,6 +24,7 @@ pub fn show_central_area(
     split_diff: bool,
     font_size: f32,
     h_scroll: &mut f32,
+    herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
     let central_frame = Frame::NONE.fill(theme::BG_EDITOR).inner_margin(Margin::ZERO);
@@ -40,6 +44,12 @@ pub fn show_central_area(
             };
 
             let tab = &mut tabs[idx];
+
+            if let Some(agent) = tab.agent.as_mut() {
+                let terminal = herdr_terminals.iter().find(|t| t.address == agent.address);
+                agent_view::show_agent_tab(ui, agent, terminal, font_size, commands);
+                return;
+            }
 
             // 2) Sub-header / breadcrumb + actions
             show_tab_subheader(ui, idx, tab, split_diff, commands);
@@ -278,7 +288,9 @@ fn show_tab_bar(
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 5.0;
-                                        icons::paint_file_icon(ui, tab.source.file_path());
+                                        if tab.is_file_tab() {
+                                            icons::paint_file_icon(ui, tab.source.file_path());
+                                        }
                                         let label_text = if tab.is_dirty() {
                                             format!("{} ●", tab.title)
                                         } else {
@@ -363,14 +375,16 @@ fn tab_context_menu(
             ui.close();
         }
     }
-    ui.separator();
-    file_location_menu(
-        ui,
-        &tab.repo_root,
-        tab.source.file_path(),
-        tab.source.shows_working_copy(),
-        commands,
-    );
+    if tab.is_file_tab() {
+        ui.separator();
+        file_location_menu(
+            ui,
+            &tab.repo_root,
+            tab.source.file_path(),
+            tab.source.shows_working_copy(),
+            commands,
+        );
+    }
 }
 
 fn show_tab_subheader(

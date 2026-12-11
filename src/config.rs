@@ -17,6 +17,7 @@ pub struct AppConfig {
     pub font_size: f32,
     pub sidebar_width: f32,
     pub history_height: f32,
+    pub history_visible: bool,
 }
 
 impl Default for AppConfig {
@@ -29,6 +30,7 @@ impl Default for AppConfig {
             font_size: 13.0,
             sidebar_width: 360.0,
             history_height: 260.0,
+            history_visible: true,
         }
     }
 }

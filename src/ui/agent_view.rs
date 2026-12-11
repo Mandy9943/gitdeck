@@ -1,0 +1,163 @@
+use egui::{Align, Frame, Layout, Margin, RichText, Ui};
+use gitdeck::herdr::model::Terminal;
+
+use crate::theme;
+use crate::ui::UiCommand;
+use crate::ui::agent_term::{TermState, show_terminal};
+
+pub struct AgentTabState {
+    pub address: String,
+    pub term: TermState,
+    pub seen_written: Option<u64>,
+    pub finished: bool,
+}
+
+impl AgentTabState {
+    pub fn new(address: String) -> Self {
+        Self {
+            address,
+            term: TermState::new(),
+            seen_written: None,
+            finished: false,
+        }
+    }
+}
+
+/// The `herdr.seen` turn to write per herdr-app/docs/labels.md: only to raise it (or
+/// when missing), once per turn.
+pub fn seen_to_write(t: &Terminal, already_written: Option<u64>) -> Option<u64> {
+    let raise = t.seen_turn().is_none_or(|seen| t.turn > seen);
+    (raise && already_written != Some(t.turn)).then_some(t.turn)
+}
+
+pub fn show_agent_tab(
+    ui: &mut Ui,
+    agent: &mut AgentTabState,
+    terminal: Option<&Terminal>,
+    font_size: f32,
+    commands: &mut Vec<UiCommand>,
+) {
+    Frame::NONE
+        .fill(theme::BG_HEADER)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            show_agent_header(ui, agent, terminal, commands);
+        });
+    show_terminal(ui, &mut agent.term, &agent.address, font_size);
+}
+
+fn show_agent_header(
+    ui: &mut Ui,
+    agent: &AgentTabState,
+    terminal: Option<&Terminal>,
+    commands: &mut Vec<UiCommand>,
+) {
+    let address = agent.address.clone();
+    ui.horizontal(|ui| {
+        let (name, state) = match terminal {
+            Some(t) => (t.display_name().to_owned(), Some(t.agent_state())),
+            None => (address.clone(), None),
+        };
+        ui.label(
+            RichText::new(name)
+                .strong()
+                .size(14.0)
+                .color(theme::TEXT_BRIGHT),
+        );
+        match (agent.finished, state) {
+            (true, _) => {
+                ui.label(RichText::new("finished").small().color(theme::TEXT_MUTED));
+            }
+            (false, Some(state)) => {
+                ui.label(
+                    RichText::new(theme::agent_state_label(state))
+                        .small()
+                        .color(theme::agent_state_color(state)),
+                );
+            }
+            (false, None) => {}
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Open in Herdr").clicked() {
+                commands.push(UiCommand::AgentFocusInHerdr(address.clone()));
+            }
+            if ui
+                .add_enabled(!agent.finished, egui::Button::new("Interrupt"))
+                .clicked()
+            {
+                commands.push(UiCommand::AgentInterrupt(address.clone()));
+            }
+        });
+    });
+    let Some(t) = terminal else {
+        return;
+    };
+    let mut facts = vec![t.work_dir().to_owned()];
+    if let Some(fg) = &t.foreground {
+        facts.push(fg.name.clone());
+    }
+    facts.push(format!("turn {}", t.turn));
+    facts.push(t.address.clone());
+    ui.label(
+        RichText::new(facts.join(" · "))
+            .small()
+            .color(theme::TEXT_MUTED),
+    );
+    if let Some(status) = &t.status {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(kind) = status.kind.as_deref().filter(|k| !k.is_empty()) {
+            parts.push(kind.to_owned());
+        }
+        if let Some(msg) = status.msg.as_deref().filter(|m| !m.is_empty()) {
+            parts.push(msg.to_owned());
+        }
+        if let Some(progress) = status.progress {
+            parts.push(format!("{progress}%"));
+        }
+        if !parts.is_empty() {
+            ui.label(
+                RichText::new(parts.join(" · "))
+                    .small()
+                    .color(theme::agent_state_color(t.agent_state())),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitdeck::herdr::model::Terminal;
+    use serde_json::json;
+
+    fn term(turn: u64, seen: Option<&str>) -> Terminal {
+        let mut labels = json!({});
+        if let Some(s) = seen {
+            labels["herdr.seen"] = json!(s);
+        }
+        serde_json::from_value(json!({"address": "t1", "cwd": "/w", "state": "live",
+            "turn": turn, "labels": labels}))
+        .unwrap()
+    }
+
+    #[test]
+    fn seen_to_write_rules() {
+        assert_eq!(seen_to_write(&term(3, Some("2")), None), Some(3));
+        assert_eq!(seen_to_write(&term(3, Some("3")), None), None);
+        assert_eq!(seen_to_write(&term(0, None), None), Some(0));
+        assert_eq!(seen_to_write(&term(3, Some("2")), Some(3)), None);
+        assert_eq!(seen_to_write(&term(5, Some("7")), None), None);
+    }
+
+    #[test]
+    fn agent_tab_is_not_a_file_tab() {
+        let source = crate::git::DiffSource::WorkingFile {
+            path: "a.rs".into(),
+        };
+        let mut tab = crate::ui::OpenTab::new_loading(1, "/w".into(), "w".into(), source, false);
+        assert!(tab.is_file_tab());
+        tab.agent = Some(AgentTabState::new("t1".into()));
+        assert!(!tab.is_file_tab());
+    }
+}
