@@ -13,6 +13,8 @@ Ante cualquier duda, la fuente de verdad son los repos de Herdr, no este archivo
 | [herdrdev/herdr](https://github.com/herdrdev/herdr) | `fc0f99a` (2026-12-05) | TUI; no la usamos directamente |
 
 `hc` instalado al momento del diseño: 0.1.21. Protocolo: **generación 1**.
+Verificado el 2026-12-11 contra ese core real (`hello` + `events.subscribe`): los
+campos de `Terminal` que usamos están presentes.
 
 ## Garantía de compatibilidad (por qué esto es estable)
 
@@ -81,6 +83,22 @@ No existen en hc; se ejecutan con el CLI (`herdr-app commands` lista todas):
 | Buscar el espacio | `herdr-app ls` |
 
 Sin ventana abierta, `herdr-app` falla con `no Herdr window at ~/.config/herdr-app/herdr-app.sock`.
+
+**Formato de `herdr-app ls`** (JSON; lo arma `world()` en `herdr-app/src/window.rs`):
+`{"spaces": [{"id", "name", "folder", "machine", "active", "tabs": [...]}], "recent": [...]}`.
+GitDeck busca el espacio del repo por `folder` y, si no hay, por `name`, solo entre
+los locales (`machine` vacío). Fixture de prueba: `tests/fixtures/herdr_app_ls.json`.
+
+## Dónde está cada cosa en GitDeck
+
+| Pieza | Archivo |
+|---|---|
+| Tipos, estados, eventos, mapeo a repos | `src/herdr/model.rs` |
+| Endpoint del socket | `src/herdr/endpoint.rs` |
+| Cliente JSON-RPC | `src/herdr/client.rs` |
+| Argumentos de `herdr-app` y lectura de `ls` | `src/herdr/herdr_app.rs` |
+| Hilos de conexión y pedidos | `src/herdr_service.rs` |
+| UI: tarjeta, barra, pestaña | `src/ui/sidebar.rs`, `src/app.rs`, `src/ui/agent_view.rs` |
 
 ## Cuando Herdr cambie: cómo re-verificar
 
