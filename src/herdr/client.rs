@@ -11,6 +11,9 @@ use super::model::{Notification, Terminal, parse_notification};
 const PROTOCOL_GENERATION: u32 = 1;
 /// hc sends a heartbeat every 15 s on an idle event stream; three missed ones mean it is gone.
 const EVENT_READ_TIMEOUT: Duration = Duration::from_secs(45);
+/// `terminal.send` may wait up to 60 s for a person's draft and `interrupt` watches ~10 s,
+/// so a request only counts as hung well past that.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 pub struct RpcError {
@@ -64,7 +67,12 @@ pub struct Connection {
 
 impl Connection {
     pub fn connect(path: &Path) -> Result<Connection, ClientError> {
+        Self::connect_with_timeout(path, REQUEST_TIMEOUT)
+    }
+
+    pub fn connect_with_timeout(path: &Path, timeout: Duration) -> Result<Connection, ClientError> {
         let stream = UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(timeout))?;
         let writer = stream.try_clone()?;
         let mut conn = Connection {
             reader: BufReader::new(stream),

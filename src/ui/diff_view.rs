@@ -283,7 +283,9 @@ fn show_tab_bar(
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 5.0;
-                                        icons::paint_file_icon(ui, tab.source.file_path());
+                                        if tab.is_file_tab() {
+                                            icons::paint_file_icon(ui, tab.source.file_path());
+                                        }
                                         let label_text = if tab.is_dirty() {
                                             format!("{} ●", tab.title)
                                         } else {
@@ -368,14 +370,16 @@ fn tab_context_menu(
             ui.close();
         }
     }
-    ui.separator();
-    file_location_menu(
-        ui,
-        &tab.repo_root,
-        tab.source.file_path(),
-        tab.source.shows_working_copy(),
-        commands,
-    );
+    if tab.is_file_tab() {
+        ui.separator();
+        file_location_menu(
+            ui,
+            &tab.repo_root,
+            tab.source.file_path(),
+            tab.source.shows_working_copy(),
+            commands,
+        );
+    }
 }
 
 fn show_tab_subheader(

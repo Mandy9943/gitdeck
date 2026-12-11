@@ -345,6 +345,10 @@ pub struct OpenTab {
 }
 
 impl OpenTab {
+    pub fn is_file_tab(&self) -> bool {
+        self.agent.is_none()
+    }
+
     pub fn new_loading(
         id: u64,
         repo_root: PathBuf,

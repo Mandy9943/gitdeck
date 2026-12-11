@@ -108,3 +108,12 @@ fn subscribe_then_events() {
         other => panic!("expected event, got {other:?}"),
     }
 }
+
+#[test]
+fn silent_core_times_out() {
+    let path = fake_core(|_, _, _| vec![]);
+    let started = std::time::Instant::now();
+    let result = Connection::connect_with_timeout(&path, std::time::Duration::from_millis(300));
+    assert!(matches!(result, Err(ClientError::Io(_))));
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}

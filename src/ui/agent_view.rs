@@ -248,4 +248,15 @@ mod tests {
         assert_eq!(seen_to_write(&term(3, Some("2")), Some(3)), None);
         assert_eq!(seen_to_write(&term(5, Some("7")), None), None);
     }
+
+    #[test]
+    fn agent_tab_is_not_a_file_tab() {
+        let source = crate::git::DiffSource::WorkingFile {
+            path: "a.rs".into(),
+        };
+        let mut tab = crate::ui::OpenTab::new_loading(1, "/w".into(), "w".into(), source, false);
+        assert!(tab.is_file_tab());
+        tab.agent = Some(AgentTabState::new("t1".into()));
+        assert!(!tab.is_file_tab());
+    }
 }
