@@ -225,35 +225,53 @@ fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiC
             }
 
             ui.add_space(18.0);
-            Frame::NONE
-                .fill(theme::BG_SIDEBAR)
-                .corner_radius(CornerRadius::same(4))
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Shortcuts").strong().small().color(theme::TEXT_BRIGHT));
-                    ui.add_space(4.0);
-                    for (key, desc) in [
-                        ("Ctrl+R", "Refresh all repositories"),
-                        ("Ctrl+W", "Close active tab"),
-                        ("Ctrl+Shift+W", "Close all tabs (right-click a tab for more)"),
-                        ("Ctrl+S", "Save quick-edit buffer"),
-                        ("Ctrl+F", "Find inside active diff"),
-                        ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
-                        ("Ctrl+Enter", "Commit staged changes"),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{key:<20}"))
-                                    .monospace()
-                                    .small()
-                                    .color(theme::STATUS_MODIFIED),
-                            );
-                            ui.label(RichText::new(desc).small().color(theme::TEXT_MUTED));
-                        });
-                    }
-                });
+            show_shortcuts_card(ui);
         });
+    });
+}
+
+/// Centered with room on both sides, so it reads as a card rather than a banner.
+fn show_shortcuts_card(ui: &mut Ui) {
+    const CARD_WIDTH: f32 = 560.0;
+    const KEY_WIDTH: f32 = 170.0;
+    let width = CARD_WIDTH.min(ui.available_width() - 48.0);
+    ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+        Frame::NONE
+            .fill(theme::BG_SIDEBAR)
+            .corner_radius(CornerRadius::same(6))
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .inner_margin(Margin::symmetric(20, 14))
+            .show(ui, |ui| {
+                ui.set_width(width - 40.0);
+                ui.label(RichText::new("Shortcuts").strong().color(theme::TEXT_BRIGHT));
+                ui.add_space(8.0);
+                for (key, desc) in [
+                    ("Ctrl+R", "Refresh all repositories"),
+                    ("Ctrl+S", "Save quick-edit buffer"),
+                    ("Ctrl+F", "Find inside active diff"),
+                    ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
+                    ("Ctrl+Enter", "Commit staged changes"),
+                    ("Ctrl+W", "Close active tab"),
+                    ("Ctrl+Shift+W", "Close all tabs (right-click a tab for more)"),
+                    ("Ctrl+H", "Show or hide the History panel"),
+                    ("Ctrl+Shift+T", "New terminal in the active repository"),
+                    ("Right-click", "Actions on containers, compose projects and images"),
+                ] {
+                    ui.horizontal(|ui| {
+                        let key_text =
+                            RichText::new(key).monospace().small().color(theme::STATUS_MODIFIED);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(KEY_WIDTH, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(KEY_WIDTH);
+                                ui.label(key_text);
+                            },
+                        );
+                        ui.label(RichText::new(desc).small().color(theme::TEXT_MUTED));
+                    });
+                }
+            });
     });
 }
 

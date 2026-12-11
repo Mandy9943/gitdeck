@@ -1635,6 +1635,7 @@ impl GitDeckApp {
                         commands.push(UiCommand::ToggleHistory);
                     }
                     if self.docker_view.loaded && self.docker_view.error.is_none() {
+                        ui.add_space(8.0);
                         let running = self.docker_view.running();
                         let color = if running > 0 {
                             theme::STATUS_SUCCESS
