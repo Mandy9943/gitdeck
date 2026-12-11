@@ -911,12 +911,30 @@ impl GitDeckApp {
             match cmd {
                 UiCommand::OpenNewAgentModal(folder) => {
                     self.modal = Some(ModalState::NewAgent {
+                        global_prompt: self.config.agent_prompt_global().to_owned(),
+                        project_prompt: self.config.agent_prompt_project(&folder).to_owned(),
                         folder: folder.display().to_string(),
+                        project: folder,
                         program: "claude".to_owned(),
                         task: String::new(),
                     });
                 }
-                UiCommand::LaunchAgent { folder, argv, task } => {
+                UiCommand::SaveAgentPrompts {
+                    project,
+                    global,
+                    project_text,
+                } => {
+                    self.config.set_agent_prompts(&project, &global, &project_text);
+                    self.config.save();
+                }
+                UiCommand::LaunchAgent {
+                    project,
+                    folder,
+                    argv,
+                    task,
+                } => {
+                    let prompt = self.config.agent_prompt_for(&project);
+                    let argv = gitdeck::herdr::herdr_app::with_briefing(&argv, &prompt);
                     // Herdr names a new space after it: the repo's name, else the folder's.
                     let repo_name = self
                         .repos

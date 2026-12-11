@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gitdeck::herdr::herdr_app::DEFAULT_AGENT_PROMPT;
 use serde::{Deserialize, Serialize};
 
 const MAX_RECENT_WORKSPACES: usize = 10;
@@ -19,6 +20,10 @@ pub struct AppConfig {
     pub history_height: f32,
     pub history_visible: bool,
     pub containers_view: bool,
+    /// None follows GitDeck's default prompt, so its updates still reach you.
+    pub agent_prompt: Option<String>,
+    /// Project folder -> text added under the global prompt for its agents.
+    pub project_agent_prompts: HashMap<String, String>,
 }
 
 impl Default for AppConfig {
@@ -33,6 +38,8 @@ impl Default for AppConfig {
             history_height: 260.0,
             history_visible: true,
             containers_view: false,
+            agent_prompt: None,
+            project_agent_prompts: HashMap::new(),
         }
     }
 }
@@ -79,6 +86,34 @@ impl AppConfig {
         self.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
     }
 
+    pub fn agent_prompt_global(&self) -> &str {
+        self.agent_prompt.as_deref().unwrap_or(DEFAULT_AGENT_PROMPT)
+    }
+
+    pub fn agent_prompt_project(&self, project: &Path) -> &str {
+        self.project_agent_prompts
+            .get(project.to_string_lossy().as_ref())
+            .map_or("", String::as_str)
+    }
+
+    /// The prompt an agent started for `project` gets: global, then the project's own.
+    pub fn agent_prompt_for(&self, project: &Path) -> String {
+        combine_agent_prompts(
+            self.agent_prompt_global(),
+            self.agent_prompt_project(project),
+        )
+    }
+
+    pub fn set_agent_prompts(&mut self, project: &Path, global: &str, project_text: &str) {
+        let global = global.trim();
+        self.agent_prompt = (global != DEFAULT_AGENT_PROMPT).then(|| global.to_owned());
+        let key = project.to_string_lossy().into_owned();
+        match project_text.trim() {
+            "" => self.project_agent_prompts.remove(&key),
+            text => self.project_agent_prompts.insert(key, text.to_owned()),
+        };
+    }
+
     pub fn is_repo_enabled(&self, workspace: &Path, rel_path: &str) -> bool {
         let key = workspace.to_string_lossy();
         !self
@@ -94,5 +129,48 @@ impl AppConfig {
         if !enabled {
             entry.push(rel_path.to_owned());
         }
+    }
+}
+
+pub fn combine_agent_prompts(global: &str, project: &str) -> String {
+    [global.trim(), project.trim()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_prompt_is_global_then_project() {
+        let mut cfg = AppConfig::default();
+        let project = Path::new("/w/aulas");
+        assert_eq!(cfg.agent_prompt_global(), DEFAULT_AGENT_PROMPT);
+        assert_eq!(cfg.agent_prompt_for(project), DEFAULT_AGENT_PROMPT);
+
+        cfg.set_agent_prompts(project, "Be brief.", "Only touch git.");
+        assert_eq!(
+            cfg.agent_prompt_for(project),
+            "Be brief.\n\nOnly touch git."
+        );
+        assert_eq!(cfg.agent_prompt_for(Path::new("/w/other")), "Be brief.");
+
+        cfg.set_agent_prompts(project, "  ", "");
+        assert_eq!(
+            cfg.agent_prompt_for(project),
+            "",
+            "cleared on purpose, not back to the default"
+        );
+        assert!(cfg.project_agent_prompts.is_empty());
+    }
+
+    #[test]
+    fn an_untouched_default_keeps_following_new_versions() {
+        let mut cfg = AppConfig::default();
+        cfg.set_agent_prompts(Path::new("/w"), DEFAULT_AGENT_PROMPT, "");
+        assert_eq!(cfg.agent_prompt, None);
     }
 }

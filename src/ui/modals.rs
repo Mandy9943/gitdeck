@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
+use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
 
 use crate::git::ChangeKind;
 use crate::git::worktree::{TreeRoot, join_rel};
@@ -8,11 +8,7 @@ use crate::theme;
 use crate::ui::{ModalState, UiCommand};
 use crate::worker::GitActionKind;
 
-pub fn show_modals(
-    ctx: &Context,
-    modal: &mut Option<ModalState>,
-    commands: &mut Vec<UiCommand>,
-) {
+pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut Vec<UiCommand>) {
     let Some(state) = modal.as_mut() else {
         return;
     };
@@ -276,12 +272,14 @@ pub fn show_modals(
                     if ui
                         .add_enabled(
                             valid,
-                            egui::Button::new(RichText::new("Create Branch").color(theme::ON_ACCENT))
-                                .fill(if valid {
-                                    theme::ACCENT
-                                } else {
-                                    theme::BG_INPUT
-                                }),
+                            egui::Button::new(
+                                RichText::new("Create Branch").color(theme::ON_ACCENT),
+                            )
+                            .fill(if valid {
+                                theme::ACCENT
+                            } else {
+                                theme::BG_INPUT
+                            }),
                         )
                         .clicked()
                         || (valid && enter)
@@ -310,9 +308,12 @@ pub fn show_modals(
             }
         }
         ModalState::NewAgent {
+            project,
             folder,
             program,
             task,
+            global_prompt,
+            project_prompt,
         } => {
             let resp = Modal::new(Id::unique("new_agent_modal")).show(ctx, |ui| {
                 ui.set_min_width(420.0);
@@ -336,8 +337,11 @@ pub fn show_modals(
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new("Program:").small());
-                let program_resp =
-                    ui.add(TextEdit::singleline(program).desired_width(400.0).hint_text("claude"));
+                let program_resp = ui.add(
+                    TextEdit::singleline(program)
+                        .desired_width(400.0)
+                        .hint_text("claude"),
+                );
                 if ui.memory(|m| m.focused().is_none()) {
                     program_resp.request_focus();
                 }
@@ -349,6 +353,16 @@ pub fn show_modals(
                         .desired_rows(3)
                         .hint_text("What should it work on?"),
                 );
+                ui.add_space(6.0);
+                let copied = show_agent_prompt(ui, project, global_prompt, project_prompt);
+                let save_prompts = UiCommand::SaveAgentPrompts {
+                    project: project.clone(),
+                    global: global_prompt.clone(),
+                    project_text: project_prompt.clone(),
+                };
+                if copied {
+                    commands.push(save_prompts.clone());
+                }
                 ui.add_space(12.0);
 
                 let argv: Vec<String> = program.split_whitespace().map(str::to_owned).collect();
@@ -361,11 +375,17 @@ pub fn show_modals(
                         .add_enabled(
                             valid,
                             egui::Button::new(RichText::new("Launch").color(theme::ON_ACCENT))
-                                .fill(if valid { theme::ACCENT } else { theme::BG_INPUT }),
+                                .fill(if valid {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BG_INPUT
+                                }),
                         )
                         .clicked()
                     {
+                        commands.push(save_prompts);
                         commands.push(UiCommand::LaunchAgent {
+                            project: project.clone(),
                             folder: folder_path.clone(),
                             argv,
                             task: Some(task.trim().to_owned()).filter(|t| !t.is_empty()),
@@ -440,15 +460,21 @@ pub fn show_modals(
             let (heading, question) = match target {
                 gitdeck::docker::Target::Container(name) => (
                     "Remove container",
-                    format!("Remove \"{name}\"? It is stopped first if running; its data outside volumes is lost."),
+                    format!(
+                        "Remove \"{name}\"? It is stopped first if running; its data outside volumes is lost."
+                    ),
                 ),
                 gitdeck::docker::Target::Project(name) => (
                     "Compose down",
-                    format!("Stop and remove every container and network of \"{name}\"? Volumes are kept."),
+                    format!(
+                        "Stop and remove every container and network of \"{name}\"? Volumes are kept."
+                    ),
                 ),
                 gitdeck::docker::Target::Image(name) => (
                     "Remove image",
-                    format!("Remove the image \"{name}\"? Docker refuses while a container uses it."),
+                    format!(
+                        "Remove the image \"{name}\"? Docker refuses while a container uses it."
+                    ),
                 ),
                 gitdeck::docker::Target::DanglingImages => (
                     "Remove unused images",
@@ -457,7 +483,12 @@ pub fn show_modals(
             };
             let resp = Modal::new(Id::unique("confirm_docker_modal")).show(ctx, |ui| {
                 ui.set_min_width(380.0);
-                ui.label(RichText::new(heading).strong().size(15.0).color(theme::TEXT_BRIGHT));
+                ui.label(
+                    RichText::new(heading)
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
                 ui.add_space(6.0);
                 ui.label(RichText::new(question).color(theme::TEXT_PRIMARY));
                 ui.add_space(12.0);
@@ -488,15 +519,13 @@ pub fn show_modals(
                         .color(theme::STATUS_ERROR),
                 );
                 ui.add_space(6.0);
-                ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        let mut ro = details.as_str();
-                        ui.add_sized(
-                            vec2(ui.available_width(), 220.0),
-                            TextEdit::multiline(&mut ro).font(egui::FontId::monospace(12.0)),
-                        );
-                    });
+                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    let mut ro = details.as_str();
+                    ui.add_sized(
+                        vec2(ui.available_width(), 220.0),
+                        TextEdit::multiline(&mut ro).font(egui::FontId::monospace(12.0)),
+                    );
+                });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button("Copy Output").clicked() {
@@ -516,4 +545,45 @@ pub fn show_modals(
     if close {
         *modal = None;
     }
+}
+
+/// The prompt Claude agents get on launch: editable, and copyable for agents that
+/// cannot take it as a flag. True when copied, so the edits are kept.
+fn show_agent_prompt(ui: &mut Ui, project: &Path, global: &mut String, own: &mut String) -> bool {
+    let mut copied = false;
+    egui::CollapsingHeader::new(RichText::new("Agent prompt").small())
+        .id_salt("new_agent_prompt")
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "Claude gets it on launch. For other agents, copy it and paste it in.",
+                )
+                .small()
+                .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new("All projects:").small());
+            ui.add(
+                TextEdit::multiline(global)
+                    .desired_width(400.0)
+                    .desired_rows(4),
+            );
+            let name = project
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.label(RichText::new(format!("Only {name}:")).small());
+            ui.add(
+                TextEdit::multiline(own)
+                    .desired_width(400.0)
+                    .desired_rows(2)
+                    .hint_text("Added under the one above"),
+            );
+            if ui.button("Copy prompt").clicked() {
+                ui.ctx()
+                    .copy_text(crate::config::combine_agent_prompts(global, own));
+                copied = true;
+            }
+        });
+    copied
 }

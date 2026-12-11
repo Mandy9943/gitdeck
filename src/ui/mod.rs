@@ -53,9 +53,15 @@ pub enum UiCommand {
     DockerShell(String),
     KillTerminal(String),
     LaunchAgent {
+        project: PathBuf,
         folder: PathBuf,
         argv: Vec<String>,
         task: Option<String>,
+    },
+    SaveAgentPrompts {
+        project: PathBuf,
+        global: String,
+        project_text: String,
     },
     OpenWorkspace(PathBuf),
     ForceOpenWorkspace(PathBuf),
@@ -468,9 +474,13 @@ pub enum TabScope {
 #[derive(Debug, Clone)]
 pub enum ModalState {
     NewAgent {
+        /// The repo or workspace the modal was opened for; its prompt is the project one.
+        project: PathBuf,
         folder: String,
         program: String,
         task: String,
+        global_prompt: String,
+        project_prompt: String,
     },
     ConfirmDiscard {
         repo_root: PathBuf,
