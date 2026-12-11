@@ -1,0 +1,494 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Status {
+    pub state: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub msg: Option<String>,
+    #[serde(default)]
+    pub progress: Option<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Foreground {
+    #[serde(default)]
+    pub pid: i32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Terminal {
+    pub address: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub status: Option<Status>,
+    #[serde(default)]
+    pub reported: bool,
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub foreground: Option<Foreground>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    NeedsYou,
+    Working,
+    Done,
+    Idle,
+    NoStatus,
+}
+
+impl AgentState {
+    pub fn severity(self) -> u8 {
+        match self {
+            Self::NeedsYou => 4,
+            Self::Working => 3,
+            Self::Done => 2,
+            Self::Idle => 1,
+            Self::NoStatus => 0,
+        }
+    }
+}
+
+pub const SEEN_LABEL: &str = "herdr.seen";
+
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| !s.is_empty())
+}
+
+impl Terminal {
+    /// Shared "seen" convention from herdr-app/docs/labels.md.
+    pub fn agent_state(&self) -> AgentState {
+        let Some(status) = &self.status else {
+            return AgentState::NoStatus;
+        };
+        match status.state.as_str() {
+            "blocked" | "error" => AgentState::NeedsYou,
+            "working" => AgentState::Working,
+            _ => match self.seen_turn() {
+                Some(seen) if self.turn > seen => AgentState::Done,
+                _ => AgentState::Idle,
+            },
+        }
+    }
+
+    pub fn work_dir(&self) -> &str {
+        match &self.foreground {
+            Some(fg) if !fg.cwd.is_empty() => &fg.cwd,
+            _ => &self.cwd,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        non_empty(&self.title)
+            .or_else(|| non_empty(&self.name))
+            .unwrap_or(&self.address)
+    }
+
+    pub fn seen_turn(&self) -> Option<u64> {
+        self.labels.get(SEEN_LABEL)?.parse().ok()
+    }
+
+    pub fn is_local_live(&self) -> bool {
+        self.state == "live" && !self.address.contains('/')
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Notification {
+    Event {
+        seq: u64,
+        kind: String,
+        terminal: Option<String>,
+        data: Value,
+    },
+    Heartbeat {
+        seq: u64,
+    },
+    Missed {
+        seq: u64,
+        terminals: Vec<Terminal>,
+    },
+}
+
+pub fn parse_notification(msg: &Value) -> Option<Notification> {
+    if msg.get("id").is_some() {
+        return None;
+    }
+    let params = msg.get("params")?;
+    let seq = params.get("seq")?.as_u64()?;
+    match msg.get("method")?.as_str()? {
+        "event" => Some(Notification::Event {
+            seq,
+            kind: params.get("type")?.as_str()?.to_owned(),
+            terminal: params
+                .get("terminal")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            data: params.get("data").cloned().unwrap_or(Value::Null),
+        }),
+        "heartbeat" => Some(Notification::Heartbeat { seq }),
+        "missed" => Some(Notification::Missed {
+            seq,
+            terminals: serde_json::from_value(params.get("terminals")?.clone()).ok()?,
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct HerdrModel {
+    seq: u64,
+    terminals: BTreeMap<String, Terminal>,
+}
+
+impl HerdrModel {
+    pub fn from_snapshot(seq: u64, terminals: Vec<Terminal>) -> Self {
+        Self {
+            seq,
+            terminals: terminals
+                .into_iter()
+                .map(|t| (t.address.clone(), t))
+                .collect(),
+        }
+    }
+
+    /// Applies one notification as described in herdr-core/schema/README.md ("Events").
+    /// Returns whether any terminal changed.
+    pub fn apply(&mut self, n: Notification) -> bool {
+        match n {
+            Notification::Heartbeat { .. } => false,
+            Notification::Missed { seq, terminals } => {
+                *self = Self::from_snapshot(seq, terminals);
+                true
+            }
+            Notification::Event {
+                seq,
+                kind,
+                terminal,
+                data,
+            } => {
+                if seq <= self.seq {
+                    return false;
+                }
+                self.seq = seq;
+                match terminal {
+                    Some(address) => self.apply_event(&kind, address, data),
+                    None => false,
+                }
+            }
+        }
+    }
+
+    fn apply_event(&mut self, kind: &str, address: String, data: Value) -> bool {
+        match kind {
+            "created" | "restarted" => match serde_json::from_value::<Terminal>(data) {
+                Ok(t) => {
+                    self.terminals.insert(address, t);
+                    true
+                }
+                Err(_) => false,
+            },
+            "removed" => self.terminals.remove(&address).is_some(),
+            _ => {
+                let Some(t) = self.terminals.get_mut(&address) else {
+                    return false;
+                };
+                apply_field_event(t, kind, &data)
+            }
+        }
+    }
+
+    pub fn live(&self) -> Vec<Terminal> {
+        self.terminals
+            .values()
+            .filter(|t| t.is_local_live())
+            .cloned()
+            .collect()
+    }
+}
+
+fn apply_field_event(t: &mut Terminal, kind: &str, data: &Value) -> bool {
+    match kind {
+        "status" => {
+            if let Some(status) = data.get("status") {
+                t.status = serde_json::from_value(status.clone()).ok();
+            }
+            if let Some(reported) = data.get("reported").and_then(Value::as_bool) {
+                t.reported = reported;
+            }
+        }
+        "turn" => {
+            if let Some(turn) = data.get("turn").and_then(Value::as_u64) {
+                t.turn = turn;
+            }
+        }
+        "title" => t.title = data.get("title").and_then(Value::as_str).map(str::to_owned),
+        "labels" => {
+            if let Some(labels) = data
+                .get("labels")
+                .and_then(|l| serde_json::from_value(l.clone()).ok())
+            {
+                t.labels = labels;
+            }
+        }
+        "foreground" => t.foreground = serde_json::from_value(data.clone()).ok(),
+        "finished" => {
+            t.state = "finished".to_owned();
+            t.foreground = None;
+        }
+        "lost" => t.foreground = None,
+        _ => return false,
+    }
+    true
+}
+
+/// Longest repository root that contains `dir`, compared by path components.
+pub fn repo_for<'a>(dir: &Path, roots: &'a [PathBuf]) -> Option<&'a Path> {
+    roots
+        .iter()
+        .filter(|root| dir.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .map(PathBuf::as_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn term(v: serde_json::Value) -> Terminal {
+        let mut base = json!({"address": "t1", "cwd": "/w/app", "state": "live"});
+        for (k, val) in v.as_object().unwrap() {
+            base[k] = val.clone();
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    fn event(seq: u64, kind: &str, terminal: &str, data: serde_json::Value) -> Notification {
+        Notification::Event {
+            seq,
+            kind: kind.to_owned(),
+            terminal: Some(terminal.to_owned()),
+            data,
+        }
+    }
+
+    #[test]
+    fn agent_state_rules() {
+        let st = |state: &str| json!({"state": state});
+        assert_eq!(
+            term(json!({"status": st("blocked")})).agent_state(),
+            AgentState::NeedsYou
+        );
+        assert_eq!(
+            term(json!({"status": st("error")})).agent_state(),
+            AgentState::NeedsYou
+        );
+        assert_eq!(
+            term(json!({"status": st("working")})).agent_state(),
+            AgentState::Working
+        );
+        let idle = |seen: Option<&str>| {
+            let mut labels = json!({});
+            if let Some(s) = seen {
+                labels["herdr.seen"] = json!(s);
+            }
+            term(json!({"status": st("idle"), "turn": 3, "labels": labels}))
+        };
+        assert_eq!(idle(Some("2")).agent_state(), AgentState::Done);
+        assert_eq!(idle(Some("3")).agent_state(), AgentState::Idle);
+        assert_eq!(idle(None).agent_state(), AgentState::Idle);
+        assert_eq!(
+            term(json!({"status": null})).agent_state(),
+            AgentState::NoStatus
+        );
+    }
+
+    #[test]
+    fn work_dir_prefers_foreground() {
+        let t = term(json!({"foreground": {"pid": 9, "name": "claude", "cwd": "/w/app/sub"}}));
+        assert_eq!(t.work_dir(), "/w/app/sub");
+        assert_eq!(term(json!({})).work_dir(), "/w/app");
+    }
+
+    #[test]
+    fn display_name_fallbacks() {
+        assert_eq!(
+            term(json!({"title": "fix", "name": "api"})).display_name(),
+            "fix"
+        );
+        assert_eq!(
+            term(json!({"title": "", "name": "api"})).display_name(),
+            "api"
+        );
+        assert_eq!(
+            term(json!({"title": null, "name": ""})).display_name(),
+            "t1"
+        );
+    }
+
+    #[test]
+    fn snapshot_replaces_previous_state() {
+        let mut m = HerdrModel::from_snapshot(
+            3,
+            vec![
+                term(json!({"address": "t1"})),
+                term(json!({"address": "t2"})),
+            ],
+        );
+        let changed = m.apply(Notification::Missed {
+            seq: 5,
+            terminals: vec![term(json!({"address": "t3"}))],
+        });
+        assert!(changed);
+        let live: Vec<String> = m.live().into_iter().map(|t| t.address).collect();
+        assert_eq!(live, vec!["t3"]);
+        assert!(!m.apply(event(4, "title", "t3", json!({"title": "old"}))));
+        assert_eq!(m.live()[0].title, None);
+    }
+
+    #[test]
+    fn events_update_terminals() {
+        let mut m = HerdrModel::from_snapshot(1, vec![term(json!({"address": "t1"}))]);
+        assert!(m.apply(event(
+            2,
+            "created",
+            "t2",
+            json!({"address": "t2", "cwd": "/w", "state": "live"})
+        )));
+        assert_eq!(m.live().len(), 2);
+
+        m.apply(event(
+            3,
+            "status",
+            "t1",
+            json!({"status": {"state": "working"}, "reported": true}),
+        ));
+        let t1 = &m.live()[0];
+        assert_eq!(t1.status.as_ref().unwrap().state, "working");
+        assert!(t1.reported);
+        m.apply(event(4, "status", "t1", json!({"status": null})));
+        assert!(m.live()[0].status.is_none());
+
+        m.apply(event(5, "turn", "t1", json!({"turn": 7, "state": "idle"})));
+        assert_eq!(m.live()[0].turn, 7);
+        m.apply(event(
+            6,
+            "labels",
+            "t1",
+            json!({"labels": {"herdr.seen": "7"}}),
+        ));
+        assert_eq!(m.live()[0].seen_turn(), Some(7));
+        m.apply(event(
+            7,
+            "foreground",
+            "t1",
+            json!({"pid": 5, "name": "claude", "cwd": "/w/x"}),
+        ));
+        assert_eq!(m.live()[0].work_dir(), "/w/x");
+        m.apply(event(8, "foreground", "t1", json!(null)));
+        assert!(m.live()[0].foreground.is_none());
+        m.apply(event(9, "title", "t1", json!({"title": "hi"})));
+        assert_eq!(m.live()[0].title.as_deref(), Some("hi"));
+
+        m.apply(event(
+            10,
+            "restarted",
+            "t2",
+            json!({"address": "t2", "cwd": "/z", "state": "live"}),
+        ));
+        assert_eq!(m.live()[1].cwd, "/z");
+
+        m.apply(event(
+            11,
+            "finished",
+            "t1",
+            json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1}),
+        ));
+        assert_eq!(m.live().len(), 1);
+        m.apply(event(12, "removed", "t2", json!({})));
+        assert!(m.live().is_empty());
+    }
+
+    #[test]
+    fn unknown_event_and_fields_are_ignored() {
+        let mut m =
+            HerdrModel::from_snapshot(1, vec![term(json!({"address": "t1", "brand_new": [1, 2]}))]);
+        assert!(!m.apply(event(2, "nuevo", "t1", json!({"x": 1}))));
+        assert!(!m.apply(Notification::Event {
+            seq: 3,
+            kind: "doc".into(),
+            terminal: None,
+            data: json!({"name": "a"})
+        }));
+        assert_eq!(m.live().len(), 1);
+    }
+
+    #[test]
+    fn remote_terminals_are_not_live() {
+        let m = HerdrModel::from_snapshot(1, vec![term(json!({"address": "rohan/t7"}))]);
+        assert!(m.live().is_empty());
+    }
+
+    #[test]
+    fn repo_for_respects_path_components() {
+        let roots = vec![
+            PathBuf::from("/w/app"),
+            PathBuf::from("/w/app-api"),
+            PathBuf::from("/w/app/wt"),
+        ];
+        assert_eq!(
+            repo_for(Path::new("/w/app-api/src"), &roots),
+            Some(Path::new("/w/app-api"))
+        );
+        assert_eq!(
+            repo_for(Path::new("/w/app/wt/x"), &roots),
+            Some(Path::new("/w/app/wt"))
+        );
+        assert_eq!(
+            repo_for(Path::new("/w/app/"), &roots),
+            Some(Path::new("/w/app"))
+        );
+        assert_eq!(repo_for(Path::new("/w/other"), &roots), None);
+    }
+
+    #[test]
+    fn parse_notification_shapes() {
+        let ev = parse_notification(&json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 42, "type": "status", "terminal": "t7", "data": {}}}));
+        assert!(
+            matches!(ev, Some(Notification::Event { seq: 42, ref kind, .. }) if kind == "status")
+        );
+        let hb = parse_notification(
+            &json!({"jsonrpc": "2.0", "method": "heartbeat", "params": {"seq": 9}}),
+        );
+        assert!(matches!(hb, Some(Notification::Heartbeat { seq: 9 })));
+        let missed = parse_notification(&json!({"jsonrpc": "2.0", "method": "missed",
+            "params": {"seq": 57, "terminals": [{"address": "t1", "cwd": "/", "state": "live"}]}}));
+        assert!(
+            matches!(missed, Some(Notification::Missed { seq: 57, ref terminals }) if terminals.len() == 1)
+        );
+        assert!(parse_notification(&json!({"jsonrpc": "2.0", "id": 1, "result": {}})).is_none());
+    }
+}
