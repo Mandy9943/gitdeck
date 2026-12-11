@@ -1,3 +1,4 @@
+pub mod agent_highlight;
 pub mod agent_view;
 pub mod diff_view;
 pub mod editor_view;

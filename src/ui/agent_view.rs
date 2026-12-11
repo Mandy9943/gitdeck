@@ -1,12 +1,15 @@
 use std::time::{Duration, Instant};
 
+use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, TextEdit, Ui,
+    Align, Color32, FontId, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea,
+    TextEdit, Ui,
 };
 use gitdeck::herdr::model::{AgentState, Terminal};
 
 use crate::theme;
 use crate::ui::UiCommand;
+use crate::ui::agent_highlight::{Tone, highlight};
 
 const WORKING_REFRESH: Duration = Duration::from_secs(2);
 
@@ -146,19 +149,43 @@ pub fn show_agent_tab(
                         .auto_shrink([false, false])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&agent.screen)
-                                        .monospace()
-                                        .size(font_size)
-                                        .color(theme::TEXT_PRIMARY),
-                                )
-                                .extend(),
-                            );
+                            ui.add(Label::new(screen_job(&agent.screen, font_size)).extend());
                         });
                 });
             });
         });
+}
+
+fn tone_format(tone: Tone, font: FontId) -> TextFormat {
+    let color = match tone {
+        Tone::Plain => theme::TEXT_PRIMARY,
+        Tone::Prompt | Tone::ToolName | Tone::Heading => theme::TEXT_BRIGHT,
+        Tone::Bullet | Tone::Success => theme::STATUS_ADDED,
+        Tone::Muted => theme::TEXT_MUTED,
+        Tone::Error => theme::STATUS_ERROR,
+        Tone::Warning => theme::STATUS_MODIFIED,
+        Tone::Code | Tone::Path => theme::STATUS_UNTRACKED,
+    };
+    let background = if tone == Tone::Prompt {
+        theme::BG_RAISED
+    } else {
+        Color32::TRANSPARENT
+    };
+    TextFormat {
+        font_id: font,
+        color,
+        background,
+        ..Default::default()
+    }
+}
+
+fn screen_job(screen: &str, font_size: f32) -> LayoutJob {
+    let font = FontId::monospace(font_size);
+    let mut job = LayoutJob::default();
+    for (range, tone) in highlight(screen) {
+        job.append(&screen[range], 0.0, tone_format(tone, font.clone()));
+    }
+    job
 }
 
 fn show_agent_header(

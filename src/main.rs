@@ -36,6 +36,18 @@ fn load_system_fonts(ctx: &egui::Context) {
         }
     }
 
+    // Agents draw box and status glyphs (⎿ ✻ ⏺) that common coding fonts lack.
+    if let Ok(bytes) = fs::read("/usr/share/fonts/truetype/freefont/FreeMono.ttf") {
+        fonts
+            .font_data
+            .insert("symbol_fallback".to_owned(), FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("symbol_fallback".to_owned());
+    }
+
     // The whole UI is monospaced; the default proportional fonts stay as glyph fallbacks.
     let mono = fonts
         .families
