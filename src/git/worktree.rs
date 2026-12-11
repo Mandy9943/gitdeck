@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::resolve_repo_path;
 
@@ -7,6 +7,21 @@ use super::resolve_repo_path;
 pub struct DirEntry {
     pub name: String,
     pub is_dir: bool,
+}
+
+/// The folder a file tree browses: the whole opened workspace, or one repository.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TreeRoot {
+    Workspace(PathBuf),
+    Repo(PathBuf),
+}
+
+impl TreeRoot {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Workspace(p) | Self::Repo(p) => p,
+        }
+    }
 }
 
 pub fn join_rel(dir: &str, name: &str) -> String {
@@ -63,4 +78,26 @@ pub fn create_file(repo: &Path, rel_path: &str) -> Result<(), String> {
         .open(&full)
         .map(|_| ())
         .map_err(|e| format!("Failed to create {}: {e}", full.display()))
+}
+
+/// Maps a workspace-relative path to the deepest repository in `repo_roots` that
+/// contains it, returning that root and the path relative to it. `None` means the
+/// path belongs to no repository (or is a repository root itself).
+pub fn owning_repo<'a>(
+    workspace: &Path,
+    rel_path: &str,
+    repo_roots: impl IntoIterator<Item = &'a Path>,
+) -> Option<(&'a Path, String)> {
+    let full = workspace.join(rel_path);
+    repo_roots
+        .into_iter()
+        .filter_map(|root| {
+            let inner = full.strip_prefix(root).ok()?;
+            let parts: Vec<&str> = inner
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<_>>()?;
+            (!parts.is_empty()).then(|| (root, parts.join("/")))
+        })
+        .max_by_key(|(root, _)| root.as_os_str().len())
 }

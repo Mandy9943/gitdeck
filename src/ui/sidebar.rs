@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use egui::{
@@ -5,7 +6,7 @@ use egui::{
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
-use crate::git::worktree::join_rel;
+use crate::git::worktree::{TreeRoot, join_rel};
 use crate::git::{ChangeKind, DiffSource, FileChange};
 use crate::theme;
 use crate::ui::icons::{self, Glyph};
@@ -18,8 +19,21 @@ use crate::worker::GitActionKind;
 /// (`node_modules`) would otherwise be laid out in full on every frame.
 const MAX_TREE_ROWS_PER_DIR: usize = 300;
 
+/// What a file tree needs to know to draw its rows and route clicks.
+struct TreeCtx<'a> {
+    root: TreeRoot,
+    /// Name shown on tabs opened from a repo tree.
+    repo_name: &'a str,
+    state: &'a FileTreeState,
+    /// Workspace-relative directories that are repositories (workspace tree only).
+    repo_dirs: HashSet<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_sidebar(
     ui: &mut Ui,
+    workspace: Option<&Path>,
+    workspace_files: &FileTreeState,
     repos: &mut [RepoUiState],
     active_repo_root: Option<&Path>,
     only_changed_repos: &mut bool,
@@ -50,6 +64,21 @@ pub fn show_sidebar(
             ui.horizontal(|ui| {
                 ui.label(section_label(format!("REPOSITORIES · {}", repos.len())));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if workspace.is_some() {
+                        let (color, tooltip) = if workspace_files.visible {
+                            (theme::ACCENT, "Hide workspace files")
+                        } else {
+                            (
+                                theme::TEXT_MUTED,
+                                "Browse every file in the opened folder, inside or outside repositories",
+                            )
+                        };
+                        if icons::glyph_button(ui, Glyph::Folder, vec2(18.0, 18.0), color, tooltip)
+                            .clicked()
+                        {
+                            commands.push(UiCommand::ToggleWorkspaceTree);
+                        }
+                    }
                     let filter_text = if *only_changed_repos { "changed" } else { "all" };
                     if ui
                         .selectable_label(*only_changed_repos, RichText::new(filter_text).small())
@@ -68,6 +97,11 @@ pub fn show_sidebar(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
+                    if let Some(ws) = workspace
+                        && workspace_files.visible
+                    {
+                        show_workspace_files(ui, ws, workspace_files, repos, commands);
+                    }
                     let mut any_shown = false;
                     for repo in repos.iter_mut() {
                         if *only_changed_repos && repo.entry.status.total_changes() == 0 {
@@ -353,33 +387,89 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
 }
 
 fn show_repo_card_files(ui: &mut Ui, repo: &RepoUiState, commands: &mut Vec<UiCommand>) {
-    let repo_root = &repo.entry.root;
+    let tree = TreeCtx {
+        root: TreeRoot::Repo(repo.entry.root.clone()),
+        repo_name: &repo.entry.name,
+        state: &repo.files,
+        repo_dirs: HashSet::new(),
+    };
     ui.add_space(2.0);
+    tree_header(ui, "FILES", "Create a file in the repository root", &tree, commands);
+    show_tree_dir(ui, &tree, "", 0, commands);
+}
+
+/// The whole opened folder, including files that belong to no repository.
+fn show_workspace_files(
+    ui: &mut Ui,
+    workspace: &Path,
+    state: &FileTreeState,
+    repos: &[RepoUiState],
+    commands: &mut Vec<UiCommand>,
+) {
+    let repo_dirs = repos
+        .iter()
+        .filter_map(|r| r.entry.root.strip_prefix(workspace).ok())
+        .filter_map(|rel| rel.to_str())
+        .filter(|rel| !rel.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let name = workspace
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace");
+    let tree = TreeCtx {
+        root: TreeRoot::Workspace(workspace.to_path_buf()),
+        repo_name: name,
+        state,
+        repo_dirs,
+    };
+    Frame::NONE
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            tree_header(
+                ui,
+                &format!("WORKSPACE · {name}"),
+                "Create a file in the workspace root",
+                &tree,
+                commands,
+            );
+            show_tree_dir(ui, &tree, "", 0, commands);
+        });
+}
+
+fn tree_header(
+    ui: &mut Ui,
+    title: &str,
+    new_file_tooltip: &str,
+    tree: &TreeCtx<'_>,
+    commands: &mut Vec<UiCommand>,
+) {
     ui.horizontal(|ui| {
-        ui.label(section_label("FILES"));
+        ui.add(Label::new(section_label(title)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if text_action(ui, "new file", "Create a file in the repository root").clicked() {
+            if text_action(ui, "new file", new_file_tooltip).clicked() {
                 commands.push(UiCommand::RequestNewFile {
-                    repo_root: repo_root.clone(),
+                    tree: tree.root.clone(),
                     dir: String::new(),
                 });
             }
         });
     });
-    show_tree_dir(ui, repo_root, &repo.entry.name, &repo.files, "", 0, commands);
 }
 
 fn show_tree_dir(
     ui: &mut Ui,
-    repo_root: &Path,
-    repo_name: &str,
-    tree: &FileTreeState,
+    tree: &TreeCtx<'_>,
     dir: &str,
     depth: usize,
     commands: &mut Vec<UiCommand>,
 ) {
     let indent = depth as f32 * 12.0;
-    let entries = match tree.dirs.get(dir) {
+    let entries = match tree.state.dirs.get(dir) {
         Some(DirListing::Loaded(entries)) => entries,
         Some(DirListing::Error(err)) => {
             tree_note(ui, indent, err, theme::STATUS_ERROR);
@@ -398,13 +488,13 @@ fn show_tree_dir(
     for entry in entries.iter().take(MAX_TREE_ROWS_PER_DIR) {
         let path = join_rel(dir, &entry.name);
         if entry.is_dir {
-            let expanded = tree.expanded.contains(&path);
-            show_tree_dir_row(ui, repo_root, &path, &entry.name, indent, expanded, commands);
+            let expanded = tree.state.expanded.contains(&path);
+            show_tree_dir_row(ui, tree, &path, &entry.name, indent, expanded, commands);
             if expanded {
-                show_tree_dir(ui, repo_root, repo_name, tree, &path, depth + 1, commands);
+                show_tree_dir(ui, tree, &path, depth + 1, commands);
             }
         } else {
-            show_tree_file_row(ui, repo_root, repo_name, &path, &entry.name, indent, commands);
+            show_tree_file_row(ui, tree, &path, &entry.name, indent, commands);
         }
     }
     if entries.len() > MAX_TREE_ROWS_PER_DIR {
@@ -432,7 +522,7 @@ fn tree_name_label(ui: &mut Ui, name: &str, hover: &str) -> Response {
 
 fn show_tree_dir_row(
     ui: &mut Ui,
-    repo_root: &Path,
+    tree: &TreeCtx<'_>,
     path: &str,
     name: &str,
     indent: f32,
@@ -450,30 +540,33 @@ fn show_tree_dir_row(
         let arrow_resp =
             icons::glyph_button(ui, arrow, vec2(16.0, 16.0), theme::TEXT_MUTED, "Expand/Collapse");
         let name_resp = tree_name_label(ui, name, path);
+        if tree.repo_dirs.contains(path) {
+            ui.label(RichText::new("repo").size(10.5).color(theme::ACCENT))
+                .on_hover_text("Git repository");
+        }
         if arrow_resp.clicked() || name_resp.clicked() {
             commands.push(UiCommand::ToggleTreeDir {
-                repo_root: repo_root.to_path_buf(),
+                tree: tree.root.clone(),
                 dir: path.to_owned(),
             });
         }
         name_resp.context_menu(|ui| {
             if ui.button("New File...").clicked() {
                 commands.push(UiCommand::RequestNewFile {
-                    repo_root: repo_root.to_path_buf(),
+                    tree: tree.root.clone(),
                     dir: path.to_owned(),
                 });
                 ui.close();
             }
             ui.separator();
-            file_location_menu(ui, repo_root, path, false, commands);
+            file_location_menu(ui, tree.root.path(), path, false, commands);
         });
     });
 }
 
 fn show_tree_file_row(
     ui: &mut Ui,
-    repo_root: &Path,
-    repo_name: &str,
+    tree: &TreeCtx<'_>,
     path: &str,
     name: &str,
     indent: f32,
@@ -485,18 +578,23 @@ fn show_tree_file_row(
         icons::paint_file_icon(ui, path);
         let name_resp = tree_name_label(ui, name, path);
         if name_resp.clicked() {
-            commands.push(UiCommand::OpenDiff {
-                repo_root: repo_root.to_path_buf(),
-                repo_name: repo_name.to_owned(),
-                source: DiffSource::WorkingFile {
+            commands.push(match &tree.root {
+                TreeRoot::Repo(repo_root) => UiCommand::OpenDiff {
+                    repo_root: repo_root.clone(),
+                    repo_name: tree.repo_name.to_owned(),
+                    source: DiffSource::WorkingFile {
+                        path: path.to_owned(),
+                    },
+                    force_large: false,
+                    start_in_edit: true,
+                },
+                TreeRoot::Workspace(_) => UiCommand::OpenWorkspaceFile {
                     path: path.to_owned(),
                 },
-                force_large: false,
-                start_in_edit: true,
             });
         }
         name_resp.context_menu(|ui| {
-            file_location_menu(ui, repo_root, path, true, commands);
+            file_location_menu(ui, tree.root.path(), path, true, commands);
         });
     });
 }

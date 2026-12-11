@@ -135,7 +135,7 @@ pub enum WorkerRequest {
     },
     ListDir {
         generation: u64,
-        repo_root: PathBuf,
+        tree: worktree::TreeRoot,
         dir: String,
     },
 }
@@ -189,7 +189,7 @@ pub enum WorkerEvent {
     RepoFsChanged(PathBuf),
     DirListed {
         generation: u64,
-        repo_root: PathBuf,
+        tree: worktree::TreeRoot,
         dir: String,
         result: Result<Vec<worktree::DirEntry>, String>,
     },
@@ -419,13 +419,13 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
         } => WorkerEvent::OpenFileFinished(open_repo_file(&repo_root, &path, target)),
         WorkerRequest::ListDir {
             generation,
-            repo_root,
+            tree,
             dir,
         } => {
-            let result = worktree::list_dir(&repo_root, &dir);
+            let result = worktree::list_dir(tree.path(), &dir);
             WorkerEvent::DirListed {
                 generation,
-                repo_root,
+                tree,
                 dir,
                 result,
             }

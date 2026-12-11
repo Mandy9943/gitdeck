@@ -228,3 +228,53 @@ fn file_tree_reaches_ignored_files_and_creates_only_inside_repo() {
     assert!(worktree::create_file(&repo, ".git/hooks/pre-commit").is_err());
     assert!(!repo.join(".git/hooks/pre-commit").exists());
 }
+
+#[test]
+fn workspace_tree_reaches_files_outside_every_repo() {
+    let ws = TempWorkspace::new("wstree");
+    let repo = ws.path.join("services").join("api");
+    init_repo(&repo);
+    fs::write(ws.path.join("notes.md"), "# todo\n").unwrap();
+    fs::create_dir_all(ws.path.join("docs")).unwrap();
+    fs::write(ws.path.join("docs/plan.txt"), "plan\n").unwrap();
+
+    let names: Vec<String> = worktree::list_dir(&ws.path, "")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["docs", "services", "notes.md"]);
+
+    // A file outside any repo loads straight from disk, with no git involved.
+    let loose = diff::load_diff(
+        &ws.path,
+        DiffSource::LooseFile {
+            path: "docs/plan.txt".to_owned(),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(loose.editor_seed.as_deref(), Some("plan\n"));
+    assert_eq!((loose.doc.additions, loose.doc.deletions), (0, 0));
+
+    let repos = [repo.as_path()];
+    assert_eq!(worktree::owning_repo(&ws.path, "notes.md", repos), None);
+    assert_eq!(worktree::owning_repo(&ws.path, "services", repos), None);
+    assert_eq!(worktree::owning_repo(&ws.path, "services/api", repos), None);
+    assert_eq!(
+        worktree::owning_repo(&ws.path, "services/api/src/lib.rs", repos),
+        Some((repo.as_path(), "src/lib.rs".to_owned()))
+    );
+
+    // The innermost repo wins when repos are nested.
+    let nested = repo.join("vendor").join("lib");
+    let both = [repo.as_path(), nested.as_path()];
+    assert_eq!(
+        worktree::owning_repo(&ws.path, "services/api/vendor/lib/x.rs", both),
+        Some((nested.as_path(), "x.rs".to_owned()))
+    );
+
+    worktree::create_file(&ws.path, "docs/new.txt").unwrap();
+    assert!(ws.path.join("docs/new.txt").exists());
+    assert!(worktree::create_file(&ws.path, "services/api/.git/config").is_err());
+}

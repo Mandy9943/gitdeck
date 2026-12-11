@@ -109,7 +109,9 @@ fn estimate_source_sizes(
             let right_size = git_object_size(repo, &format!(":0:{path}"))?.unwrap_or(0);
             left_size.max(right_size)
         }
-        DiffSource::Untracked { path } => working_file_size(repo, path)?.unwrap_or(0),
+        DiffSource::Untracked { path } | DiffSource::LooseFile { path } => {
+            working_file_size(repo, path)?.unwrap_or(0)
+        }
         DiffSource::CommitFile {
             hash,
             parent_hash,
@@ -191,6 +193,11 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         DiffSource::Untracked { path } => {
             let right = read_working_file_optional(repo, path)?;
             (Vec::new(), right)
+        }
+        // No history to compare against: both sides are the file, so it shows unchanged.
+        DiffSource::LooseFile { path } => {
+            let right = read_working_file_optional(repo, path)?;
+            (right.clone(), right)
         }
         DiffSource::CommitFile {
             hash,
@@ -286,6 +293,7 @@ fn source_labels(source: &DiffSource) -> (String, String) {
         DiffSource::WorkingFile { path } => {
             (file_name_or_path(path), "Working Tree File".to_owned())
         }
+        DiffSource::LooseFile { path } => (file_name_or_path(path), "Workspace File".to_owned()),
         DiffSource::CommitFile {
             hash,
             parent_hash,

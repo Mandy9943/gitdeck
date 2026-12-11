@@ -1,7 +1,7 @@
 use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, vec2};
 
 use crate::git::ChangeKind;
-use crate::git::worktree::join_rel;
+use crate::git::worktree::{TreeRoot, join_rel};
 use crate::theme;
 use crate::ui::{ModalState, UiCommand};
 use crate::worker::GitActionKind;
@@ -307,11 +307,7 @@ pub fn show_modals(
                 close = true;
             }
         }
-        ModalState::NewFile {
-            repo_root,
-            dir,
-            name,
-        } => {
+        ModalState::NewFile { tree, dir, name } => {
             let resp = Modal::new(Id::unique("new_file_modal")).show(ctx, |ui| {
                 ui.set_min_width(360.0);
                 ui.label(
@@ -322,7 +318,10 @@ pub fn show_modals(
                 );
                 ui.add_space(8.0);
                 let location = if dir.is_empty() {
-                    "File name (in repository root):".to_owned()
+                    match tree {
+                        TreeRoot::Workspace(_) => "File name (in workspace root):".to_owned(),
+                        TreeRoot::Repo(_) => "File name (in repository root):".to_owned(),
+                    }
                 } else {
                     format!("File name (in {dir}/):")
                 };
@@ -355,7 +354,7 @@ pub fn show_modals(
                         || (valid && enter)
                     {
                         commands.push(UiCommand::CreateFile {
-                            repo_root: repo_root.clone(),
+                            tree: tree.clone(),
                             path: join_rel(dir, name.trim()),
                         });
                         close = true;

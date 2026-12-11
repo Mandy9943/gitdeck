@@ -18,7 +18,7 @@ use egui::{Color32, Galley, RichText, Ui};
 
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
-    worktree::DirEntry,
+    worktree::{DirEntry, TreeRoot},
 };
 use crate::highlight;
 use crate::theme;
@@ -92,16 +92,22 @@ pub enum UiCommand {
         target: OpenTarget,
     },
     ToggleFileTree(PathBuf),
+    ToggleWorkspaceTree,
     ToggleTreeDir {
-        repo_root: PathBuf,
+        tree: TreeRoot,
         dir: String,
     },
     RequestNewFile {
-        repo_root: PathBuf,
+        tree: TreeRoot,
         dir: String,
     },
     CreateFile {
-        repo_root: PathBuf,
+        tree: TreeRoot,
+        path: String,
+    },
+    /// A file picked in the workspace tree, relative to the workspace root. It opens
+    /// in its repository when it is inside one, as a plain file otherwise.
+    OpenWorkspaceFile {
         path: String,
     },
 }
@@ -113,11 +119,11 @@ pub enum DirListing {
     Error(String),
 }
 
-/// Browsable working tree of one repo. Hidden until the user asks for it.
+/// Browsable folder (one repo, or the whole workspace). Hidden until the user asks for it.
 #[derive(Debug, Clone, Default)]
 pub struct FileTreeState {
     pub visible: bool,
-    /// Listings keyed by repo-relative directory (`""` is the repo root).
+    /// Listings keyed by directory relative to the tree's root (`""` is the root itself).
     pub dirs: HashMap<String, DirListing>,
     pub expanded: HashSet<String>,
 }
@@ -434,7 +440,7 @@ pub enum ModalState {
         details: String,
     },
     NewFile {
-        repo_root: PathBuf,
+        tree: TreeRoot,
         dir: String,
         name: String,
     },
