@@ -3,12 +3,15 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
 };
 
+use gitdeck::herdr::model::Terminal;
+
 use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow};
 use crate::highlight;
 use crate::theme;
 use crate::ui::editor_view;
 use crate::ui::image_view;
 use crate::ui::icons::{self, Glyph};
+use crate::ui::agent_view;
 use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
 use crate::worker::{GitActionKind, OpenTarget};
 
@@ -21,6 +24,7 @@ pub fn show_central_area(
     split_diff: bool,
     font_size: f32,
     h_scroll: &mut f32,
+    herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
     let central_frame = Frame::NONE.fill(theme::BG_EDITOR).inner_margin(Margin::ZERO);
@@ -40,6 +44,12 @@ pub fn show_central_area(
             };
 
             let tab = &mut tabs[idx];
+
+            if let Some(agent) = tab.agent.as_mut() {
+                let terminal = herdr_terminals.iter().find(|t| t.address == agent.address);
+                agent_view::show_agent_tab(ui, agent, terminal, font_size, commands);
+                return;
+            }
 
             // 2) Sub-header / breadcrumb + actions
             show_tab_subheader(ui, idx, tab, split_diff, commands);

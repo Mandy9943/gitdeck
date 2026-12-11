@@ -14,6 +14,7 @@ use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path, w
 use crate::theme;
 use crate::ui::diff_view;
 use crate::ui::image_view::ImageTabState;
+use crate::ui::agent_view::{self, AgentTabState};
 use crate::ui::graph;
 use crate::ui::modals;
 use crate::ui::sidebar;
@@ -231,6 +232,111 @@ impl GitDeckApp {
         }
     }
 
+    fn agent_tab_mut(&mut self, address: &str) -> Option<&mut AgentTabState> {
+        self.tabs
+            .iter_mut()
+            .filter_map(|t| t.agent.as_mut())
+            .find(|a| a.address == address)
+    }
+
+    fn set_agent_sending(&mut self, address: &str, sending: bool) {
+        if let Some(agent) = self.agent_tab_mut(address) {
+            agent.sending = sending;
+        }
+    }
+
+    /// Open agent tabs re-read their screen when status, turn or title change,
+    /// and keep their last screen once the terminal is gone.
+    fn note_agent_changes(&mut self, next: &[Terminal]) {
+        let previous = std::mem::take(&mut self.herdr_terminals);
+        for agent in self.tabs.iter_mut().filter_map(|t| t.agent.as_mut()) {
+            let old = previous.iter().find(|t| t.address == agent.address);
+            let Some(new) = next.iter().find(|t| t.address == agent.address) else {
+                agent.finished = true;
+                continue;
+            };
+            agent.finished = false;
+            let state = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
+            let changed = old.is_none_or(|old| {
+                state(old) != state(new) || old.turn != new.turn || old.title != new.title
+            });
+            if changed {
+                agent.last_read = None;
+            }
+        }
+        self.herdr_terminals = previous;
+    }
+
+    fn open_agent_tab(&mut self, address: String) {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.agent.as_ref().is_some_and(|a| a.address == address))
+        {
+            self.active_tab = Some(idx);
+            return;
+        }
+        let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
+        let title = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
+        let (repo_root, repo_name) = self
+            .herdr_agents
+            .iter()
+            .find(|(_, list)| list.iter().any(|t| t.address == address))
+            .and_then(|(root, _)| self.repos.iter().find(|r| &r.entry.root == root))
+            .map(|r| (r.entry.root.clone(), r.entry.name.clone()))
+            .unwrap_or_default();
+
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        // Agent tabs reuse OpenTab; a CommitFile source keeps them out of working-tree reloads.
+        let source = DiffSource::CommitFile {
+            hash: "herdr-agent".to_owned(),
+            parent_hash: None,
+            path: address.clone(),
+            orig_path: None,
+        };
+        let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, false);
+        tab.title = title;
+        tab.subtitle = "Herdr agent".to_owned();
+        tab.loading = false;
+        tab.agent = Some(AgentTabState::new(address));
+        self.tabs.push(tab);
+        self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    fn tick_agent_tab(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let Some(agent) = tab.agent.as_mut() else {
+            return;
+        };
+        let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == agent.address)
+        else {
+            return;
+        };
+        let state = terminal.agent_state();
+        let since_last = agent.last_read.map(|t| t.elapsed());
+        if agent_view::needs_screen_refresh(true, state, since_last) {
+            agent.last_read = Some(Instant::now());
+            self.herdr.request(HerdrRequest::Read {
+                address: agent.address.clone(),
+                lines: 200,
+            });
+        }
+        if state == AgentState::Working {
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+        if focused && let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {
+            agent.seen_written = Some(turn);
+            self.herdr.request(HerdrRequest::MarkSeen {
+                address: agent.address.clone(),
+                turn,
+            });
+        }
+    }
+
     fn regroup_agents(&mut self) {
         let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
@@ -241,12 +347,47 @@ impl GitDeckApp {
             match event {
                 HerdrEvent::Conn(state) => self.herdr_conn = state,
                 HerdrEvent::Terminals(terminals) => {
+                    self.note_agent_changes(&terminals);
                     self.herdr_terminals = terminals;
                     self.regroup_agents();
                 }
-                HerdrEvent::Done { label, .. } => self.push_toast(label, None, false),
-                HerdrEvent::Error { text, .. } => self.push_toast(text, None, true),
-                HerdrEvent::Screen { .. } | HerdrEvent::SendBlocked { .. } => {}
+                HerdrEvent::Screen {
+                    address,
+                    text,
+                    complete,
+                    why,
+                } => {
+                    if let Some(agent) = self.agent_tab_mut(&address) {
+                        agent.screen = text;
+                        agent.complete = complete;
+                        agent.why = why;
+                    }
+                }
+                HerdrEvent::SendBlocked { address, text } => {
+                    let msg = self
+                        .herdr_terminals
+                        .iter()
+                        .find(|t| t.address == address)
+                        .and_then(|t| t.status.as_ref())
+                        .and_then(|s| s.msg.clone());
+                    self.modal = Some(ModalState::ConfirmForceSend { address, text, msg });
+                }
+                HerdrEvent::Done { address, label } => {
+                    if let Some(agent) = address.as_deref().and_then(|a| self.agent_tab_mut(a)) {
+                        if agent.sending {
+                            agent.draft.clear();
+                        }
+                        agent.sending = false;
+                        agent.last_read = None;
+                    }
+                    self.push_toast(label, None, false);
+                }
+                HerdrEvent::Error { address, text } => {
+                    if let Some(agent) = address.as_deref().and_then(|a| self.agent_tab_mut(a)) {
+                        agent.sending = false;
+                    }
+                    self.push_toast(text, None, true);
+                }
             }
         }
     }
@@ -712,7 +853,24 @@ impl GitDeckApp {
                         task,
                     });
                 }
-                UiCommand::OpenAgent { address } => {
+                UiCommand::OpenAgent { address } => self.open_agent_tab(address),
+                UiCommand::AgentSend {
+                    address,
+                    text,
+                    force,
+                } => {
+                    self.set_agent_sending(&address, true);
+                    self.herdr.request(HerdrRequest::Send {
+                        address,
+                        text,
+                        force,
+                    });
+                }
+                UiCommand::AgentSendCancelled(address) => self.set_agent_sending(&address, false),
+                UiCommand::AgentInterrupt(address) => {
+                    self.herdr.request(HerdrRequest::Interrupt { address });
+                }
+                UiCommand::AgentFocusInHerdr(address) => {
                     self.herdr.request(HerdrRequest::FocusInHerdr { address });
                 }
                 UiCommand::PickFolder => {
@@ -1423,6 +1581,7 @@ impl eframe::App for GitDeckApp {
 
         self.drain_worker_events(&ctx);
         self.drain_herdr_events();
+        self.tick_agent_tab(&ctx);
 
         let mut commands = Vec::new();
         self.handle_shortcuts(&ctx, &mut commands);
@@ -1472,6 +1631,7 @@ impl eframe::App for GitDeckApp {
             self.config.split_diff,
             self.config.font_size,
             &mut self.h_scroll,
+            &self.herdr_terminals,
             &mut commands,
         );
 

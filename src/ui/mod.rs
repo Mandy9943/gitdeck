@@ -1,3 +1,4 @@
+pub mod agent_view;
 pub mod diff_view;
 pub mod editor_view;
 pub mod graph;
@@ -16,6 +17,7 @@ use std::time::Instant;
 
 use egui::{Color32, Galley, RichText, Ui};
 
+use crate::ui::agent_view::AgentTabState;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
     worktree::DirEntry,
@@ -36,6 +38,14 @@ pub enum UiCommand {
         address: String,
     },
     OpenNewAgentModal(PathBuf),
+    AgentSend {
+        address: String,
+        text: String,
+        force: bool,
+    },
+    AgentInterrupt(String),
+    AgentSendCancelled(String),
+    AgentFocusInHerdr(String),
     LaunchAgent {
         repo_root: PathBuf,
         argv: Vec<String>,
@@ -319,6 +329,7 @@ pub struct OpenTab {
     pub subtitle: String,
     pub doc: Option<DiffDocument>,
     pub image: Option<ImageTabState>,
+    pub agent: Option<AgentTabState>,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     pub loading: bool,
@@ -355,6 +366,7 @@ impl OpenTab {
             subtitle: "Loading...".to_owned(),
             doc: None,
             image: None,
+            agent: None,
             left_highlighted: Vec::new(),
             right_highlighted: Vec::new(),
             loading: true,
@@ -416,6 +428,11 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    ConfirmForceSend {
+        address: String,
+        text: String,
+        msg: Option<String>,
+    },
     NewAgent {
         repo_root: PathBuf,
         program: String,

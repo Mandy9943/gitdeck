@@ -307,6 +307,53 @@ pub fn show_modals(
                 close = true;
             }
         }
+        ModalState::ConfirmForceSend { address, text, msg } => {
+            let resp = Modal::new(Id::unique("confirm_force_send_modal")).show(ctx, |ui| {
+                ui.set_min_width(390.0);
+                ui.label(
+                    RichText::new("Agent Is Waiting")
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                let waiting = msg.as_deref().filter(|m| !m.is_empty()).unwrap_or("a dialog");
+                ui.label(
+                    RichText::new(format!("It is waiting on: {waiting}"))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new("Your message will be typed into that dialog.")
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        commands.push(UiCommand::AgentSendCancelled(address.clone()));
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Send Anyway").color(theme::ON_ACCENT))
+                                .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        commands.push(UiCommand::AgentSend {
+                            address: address.clone(),
+                            text: text.clone(),
+                            force: true,
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                commands.push(UiCommand::AgentSendCancelled(address.clone()));
+                close = true;
+            }
+        }
         ModalState::NewAgent {
             repo_root,
             program,
