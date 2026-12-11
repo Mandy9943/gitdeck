@@ -873,6 +873,10 @@ impl GitDeckApp {
                 UiCommand::AgentKeys { address, keys } => {
                     self.herdr.request(HerdrRequest::Keys { address, keys });
                 }
+                UiCommand::ToggleHistory => {
+                    self.config.history_visible = !self.config.history_visible;
+                    self.config.save();
+                }
                 UiCommand::AgentInterrupt(address) => {
                     self.herdr.request(HerdrRequest::Interrupt { address });
                 }
@@ -1355,6 +1359,12 @@ impl GitDeckApp {
             return;
         }
 
+        let ctrl_h = ctx.input(|i| {
+            i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H)
+        });
+        if ctrl_h {
+            commands.push(UiCommand::ToggleHistory);
+        }
         let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
             // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.
             let ctrl_any_w =
@@ -1492,6 +1502,23 @@ impl GitDeckApp {
                         RichText::new(herdr_text).color(herdr_color),
                         Color32::TRANSPARENT,
                     );
+                    let history_label = if self.config.history_visible {
+                        "History ▾"
+                    } else {
+                        "History ▸"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(history_label).small().color(theme::TEXT_PRIMARY),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Show or hide the History panel (ctrl+h)")
+                        .clicked()
+                    {
+                        commands.push(UiCommand::ToggleHistory);
+                    }
                     if let Some(tab) = active_tab {
                         segment(
                             ui,
@@ -1525,7 +1552,7 @@ impl GitDeckApp {
                             ui.add_space(10.0);
                             ui.label(
                                 RichText::new(
-                                    "ctrl+r refresh · ctrl+f find · alt+↓/↑ hunk · ctrl+w close",
+                                    "ctrl+r refresh · ctrl+f find · ctrl+h history · alt+↓/↑ hunk · ctrl+w close",
                                 )
                                 .small()
                                 .color(theme::TEXT_MUTED),
@@ -1620,14 +1647,16 @@ impl eframe::App for GitDeckApp {
             &mut commands,
         );
 
-        graph::show_history_dock(
-            ui,
-            &mut self.repos,
-            self.active_repo_root.as_deref(),
-            &mut self.graph_section_open,
-            &mut self.config.history_height,
-            &mut commands,
-        );
+        if self.config.history_visible {
+            graph::show_history_dock(
+                ui,
+                &mut self.repos,
+                self.active_repo_root.as_deref(),
+                &mut self.graph_section_open,
+                &mut self.config.history_height,
+                &mut commands,
+            );
+        }
 
         diff_view::show_central_area(
             ui,

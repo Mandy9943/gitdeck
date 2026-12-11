@@ -120,6 +120,17 @@ fn show_graph_section(
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::glyph_button(
+                ui,
+                Glyph::Close,
+                vec2(18.0, 18.0),
+                theme::TEXT_MUTED,
+                "Hide History (ctrl+h)",
+            )
+            .clicked()
+            {
+                commands.push(UiCommand::ToggleHistory);
+            }
             if ui
                 .add_enabled(
                     !repo.graph.loading && repo.graph.has_more,

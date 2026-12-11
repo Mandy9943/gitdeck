@@ -45,6 +45,7 @@ pub enum UiCommand {
         force: bool,
     },
     AgentInterrupt(String),
+    ToggleHistory,
     AgentKeys {
         address: String,
         keys: Vec<String>,
