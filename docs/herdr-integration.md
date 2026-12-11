@@ -1,0 +1,98 @@
+# Contrato GitDeck ↔ Herdr
+
+GitDeck es cliente de **herdr-core** (`hc`). Este documento fija qué parte de
+Herdr usamos, de dónde sale cada dato y cómo re-verificarlo cuando Herdr cambie.
+Ante cualquier duda, la fuente de verdad son los repos de Herdr, no este archivo.
+
+## Fuentes revisadas
+
+| Repo | Commit | Qué miramos |
+|---|---|---|
+| [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) | `fd5e917` (2026-12-11) | `schema/hc.openrpc.json` (API v0.1.23), `schema/released.openrpc.json`, `schema/README.md`, `docs/security.md` |
+| [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app) | `b0e6d7d` (2026-12-11) | `docs/labels.md`, `docs/commands.md` |
+| [herdrdev/herdr](https://github.com/herdrdev/herdr) | `fc0f99a` (2026-12-05) | TUI; no la usamos directamente |
+
+`hc` instalado al momento del diseño: 0.1.21. Protocolo: **generación 1**.
+
+## Garantía de compatibilidad (por qué esto es estable)
+
+`herdr-core/schema/README.md`: la API "solo crece". `released.openrpc.json` es la
+API publicada y un test de Herdr falla ante cualquier cambio que rompa a un
+cliente (método/param/campo quitado, input requerido nuevo, etc.). Un quiebre real
+exige una **nueva generación de protocolo**. Por eso GitDeck:
+
+- Manda `hello {generation: 1}` y se desactiva si recibe el error
+  `unsupported_generation`.
+- Ignora campos y tipos de evento desconocidos.
+- No depende de la salida de texto del CLI `hc`.
+
+## Conexión
+
+- Socket Unix, JSON-RPC 2.0, **un mensaje por línea** (modo plano).
+- Endpoint (`herdr-core/docs/security.md`, "State and endpoints"):
+  1. `HC_SOCKET`
+  2. `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`
+  3. `/run/user/<uid>/herdr-core/<session>.sock`
+  4. `~/.local/state/herdr-core/<session>/<session>.sock`
+  Sesión por defecto: `default`. **No soportado:** override `socket` en
+  `~/.config/herdr-core/config.toml`.
+- Errores: `{"code":-32000,"message":…,"data":{"kind":…,"hint":…}}`; `kind` es estable.
+
+## Métodos de hc que usamos
+
+| Método | Para qué | Params usados |
+|---|---|---|
+| `hello` | handshake / generación | `generation` |
+| `events.subscribe` | snapshot + cambios en vivo | (ninguno: todas las terminales) |
+| `terminal.list` | snapshot puntual si hace falta | — |
+| `terminal.read` | pantalla en texto → `{text, complete, how, why}` | `terminal`, `lines` |
+| `terminal.send` | mandar un mensaje (pega + Enter); con el programa `blocked` falla con `kind: blocked` salvo `force` | `terminal`, `text` |
+| `terminal.interrupt` | botón Interrumpir | `terminal` |
+| `terminal.label` | escribir `herdr.seen` | `terminal`, `labels` |
+
+Campos de `Terminal` que leemos: `address`, `name`, `title`, `cwd`,
+`foreground.cwd`, `foreground.name`, `state`, `status` (objeto
+`{state, app, kind, msg, title, progress}` o null), `reported`, `turn`, `labels`.
+
+## Eventos
+
+Notificaciones `{"method":"event","params":{seq,type,terminal,data}}`, más
+`heartbeat` (cada 15 s) y `missed` (snapshot nuevo; descartar eventos con
+`seq` ≤ el del snapshot). `seq` se reinicia con cada proceso del core.
+Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Events".
+
+## Estado del agente y label compartido
+
+- `status` es lo que el programa reporta por **OSC 7501**; hc nunca lo infiere.
+  Programas que no reportan → `status: null`.
+- Convención `herdr.seen=<turn>` (`herdr-app/docs/labels.md`): "terminado" si
+  `turn > herdr.seen`; escribirlo solo para subirlo, una vez por turno, cuando el
+  agente está realmente a la vista. GitDeck no escribe ningún otro label.
+
+## Acciones de ventana (herdr-app)
+
+No existen en hc; se ejecutan con el CLI (`herdr-app commands` lista todas):
+
+| Acción GitDeck | Comando |
+|---|---|
+| Abrir en Herdr | `herdr-app do pane.focus '{"terminal":"t7"}'` |
+| Nuevo agente (espacio del repo existe) | `herdr-app do tab.new '{"space":…,"folder":…,"argv":[…],"task":…}'` |
+| Nuevo agente (no existe) | `herdr-app do space.new '{"name":…,"folder":…,"argv":[…],"task":…}'` |
+| Buscar el espacio | `herdr-app ls` |
+
+Sin ventana abierta, `herdr-app` falla con `no Herdr window at ~/.config/herdr-app/herdr-app.sock`.
+
+## Cuando Herdr cambie: cómo re-verificar
+
+1. Clonar (solo lectura) los tres repos y comparar contra los commits de arriba:
+   ```bash
+   git -C herdr-core diff fd5e917 -- schema/ docs/security.md
+   git -C herdr-app diff b0e6d7d -- docs/labels.md docs/commands.md
+   ```
+2. Si cambió `schema/released.openrpc.json`, revisar los métodos de la tabla.
+   Si aparece una generación de protocolo nueva, GitDeck mostrará
+   "versión incompatible" hasta adaptarlo.
+3. Revisar `CHANGELOG.md` de herdr-core y herdr-app.
+4. Actualizar commits/versión de este archivo.
+
+Un core corriendo también devuelve su API con `hc schema` o el método `rpc.discover`.
