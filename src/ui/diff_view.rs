@@ -1,6 +1,6 @@
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Painter, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2, vec2,
 };
 
 use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow};
@@ -69,6 +69,11 @@ pub fn show_central_area(
 
             if tab.mode == TabMode::Edit {
                 editor_view::show_editor_view(ui, idx, tab, font_size, commands);
+                return;
+            }
+
+            if tab.mode == TabMode::Preview {
+                show_markdown_preview(ui, tab, font_size);
                 return;
             }
 
@@ -457,7 +462,18 @@ fn show_tab_subheader(
                         | DiffSource::LooseFile { .. } => {}
                     }
 
-                    // Mode toggle: Split | Inline | Edit
+                    // Mode toggle: Split | Inline | Edit | Preview
+                    if tab.markdown_source().is_some()
+                        && ui
+                            .selectable_label(
+                                tab.mode == TabMode::Preview,
+                                RichText::new("Preview").small(),
+                            )
+                            .on_hover_text("Rendered Markdown, including unsaved edits")
+                            .clicked()
+                    {
+                        tab.mode = TabMode::Preview;
+                    }
                     if tab.editor.is_some() {
                         if ui
                             .selectable_label(tab.mode == TabMode::Edit, RichText::new("Edit").small())
@@ -538,6 +554,54 @@ fn show_tab_subheader(
                     }
                 });
             });
+        });
+}
+
+/// Rendered Markdown of the tab. Relative image paths resolve against the file's
+/// folder; remote images are not fetched.
+fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
+    let text = match (&tab.editor, &tab.preview_text) {
+        (Some(editor), _) => editor.text.as_str(),
+        (None, Some(text)) => text.as_str(),
+        (None, None) => "",
+    };
+    let file_dir = tab
+        .repo_root
+        .join(tab.source.file_path())
+        .parent()
+        .map(|dir| format!("file://{}/", dir.display()))
+        .unwrap_or_else(|| "file://".to_owned());
+    let cache = &mut tab.preview_cache;
+
+    ScrollArea::vertical()
+        .id_salt(("markdown_preview", tab.id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::NONE
+                .inner_margin(Margin::symmetric(24, 16))
+                .show(ui, |ui| {
+                    let style = ui.style_mut();
+                    style.url_in_tooltip = true;
+                    // The app theme paints all text one color; Markdown needs bold and
+                    // links to stand out (the default font has no bold face).
+                    style.visuals.override_text_color = None;
+                    style.visuals.hyperlink_color = theme::ACCENT;
+                    style.visuals.widgets.active.fg_stroke.color = Color32::WHITE;
+                    for (text_style, size) in [
+                        (TextStyle::Body, font_size + 1.0),
+                        (TextStyle::Monospace, font_size),
+                        (TextStyle::Small, font_size - 2.0),
+                    ] {
+                        if let Some(font) = style.text_styles.get_mut(&text_style) {
+                            font.size = size;
+                        }
+                    }
+                    ui.set_max_width(ui.available_width().min(900.0));
+                    egui_commonmark::CommonMarkViewer::new()
+                        .default_implicit_uri_scheme(file_dir)
+                        .max_image_width(Some(860))
+                        .show(ui, cache, text);
+                });
         });
 }
 

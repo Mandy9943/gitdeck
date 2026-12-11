@@ -14,16 +14,22 @@ const MAX_PREVIEW_DIMENSION: u32 = 2048;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd"];
 
-pub fn is_image_path(path: &str) -> bool {
+fn has_extension(path: &str, known: &[&str]) -> bool {
     Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
+        .is_some_and(|ext| known.iter().any(|k| ext.eq_ignore_ascii_case(k)))
+}
+
+/// Markdown files get a rendered preview next to the diff and the editor.
+pub fn is_markdown_path(path: &str) -> bool {
+    has_extension(path, MARKDOWN_EXTENSIONS)
+}
+
+pub fn is_image_path(path: &str) -> bool {
+    has_extension(path, IMAGE_EXTENSIONS)
 }
 
 #[derive(Debug)]
@@ -100,6 +106,15 @@ fn decode_with_limits(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_markdown_by_extension() {
+        assert!(is_markdown_path("README.md"));
+        assert!(is_markdown_path("docs/Guide.MARKDOWN"));
+        assert!(!is_markdown_path("notes.txt"));
+        assert!(!is_markdown_path("md"));
+        assert!(!is_image_path("README.md"));
+    }
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 0, 0, 255]));

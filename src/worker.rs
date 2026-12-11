@@ -83,6 +83,8 @@ pub struct DiffPayload {
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     pub editor_seed: Option<String>,
     pub image: Option<Box<ImagePreview>>,
+    /// Text to render in the Markdown preview: the newer side of the file.
+    pub preview_text: Option<String>,
 }
 
 #[derive(Debug)]
@@ -337,6 +339,10 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             force_large,
         } => {
             let result = diff::load_diff(&repo_root, source, force_large).map(|loaded| {
+                let preview_text = (media::is_markdown_path(&loaded.doc.file_path)
+                    && !loaded.doc.is_binary
+                    && !loaded.doc.is_too_large)
+                    .then(|| loaded.right_raw.clone());
                 let (left_highlighted, right_highlighted) =
                     if !loaded.doc.is_binary && !loaded.doc.is_too_large {
                         (
@@ -354,6 +360,7 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
                     image: loaded
                         .image_bytes
                         .map(|(before, after)| Box::new(media::decode_preview(&before, &after))),
+                    preview_text,
                 }
             });
             WorkerEvent::DiffLoaded {
