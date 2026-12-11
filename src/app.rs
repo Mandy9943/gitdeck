@@ -325,7 +325,7 @@ impl GitDeckApp {
                 lines: 200,
             });
         }
-        if state == AgentState::Working {
+        if agent_view::polls_screen(state) {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
         if focused && let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {

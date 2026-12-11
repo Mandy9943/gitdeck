@@ -50,7 +50,12 @@ impl AgentTabState {
 }
 
 /// Screens are only re-read while someone can see them, and on a timer only while the
-/// agent works; status/turn/title events reset `last_read` to force a read.
+/// agent works or never reports status (then nothing tells us when it answers);
+/// status/turn/title events reset `last_read` to force a read.
+pub fn polls_screen(state: AgentState) -> bool {
+    matches!(state, AgentState::Working | AgentState::NoStatus)
+}
+
 pub fn needs_screen_refresh(
     visible: bool,
     state: AgentState,
@@ -59,7 +64,7 @@ pub fn needs_screen_refresh(
     match since_last {
         _ if !visible => false,
         None => true,
-        Some(elapsed) => state == AgentState::Working && elapsed >= WORKING_REFRESH,
+        Some(elapsed) => polls_screen(state) && elapsed >= WORKING_REFRESH,
     }
 }
 
@@ -259,6 +264,12 @@ mod tests {
         assert!(!needs_screen_refresh(true, AgentState::Working, Some(s(1))));
         assert!(needs_screen_refresh(true, AgentState::Working, Some(s(2))));
         assert!(!needs_screen_refresh(true, AgentState::Idle, Some(s(10))));
+        assert!(!needs_screen_refresh(
+            true,
+            AgentState::NoStatus,
+            Some(s(1))
+        ));
+        assert!(needs_screen_refresh(true, AgentState::NoStatus, Some(s(2))));
     }
 
     #[test]
