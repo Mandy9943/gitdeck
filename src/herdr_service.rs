@@ -41,6 +41,10 @@ pub enum HerdrRequest {
     Kill {
         address: String,
     },
+    Rename {
+        address: String,
+        title: String,
+    },
     LaunchAgent {
         repo_name: String,
         folder: PathBuf,
@@ -215,9 +219,22 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                 }),
             };
         }
+        HerdrRequest::Rename { address, title } => {
+            let params = gitdeck::herdr::model::rename_labels(&address, &title);
+            if let Err(e) = call("terminal.label", params) {
+                out.emit(HerdrEvent::Error {
+                    text: error_text(&e),
+                });
+            }
+        }
         HerdrRequest::Kill { address } => {
-            let result = call("terminal.kill", json!({"terminal": address}));
-            // Already ended and removed (`rm`): what Kill wanted has happened.
+            // Kill ends the program, rm drops the finished terminal so it does not
+            // linger in the lists. Either may find it already gone (a shell's own `rm`,
+            // or a program that ended by itself): what Kill wanted has happened.
+            let target = json!({"terminal": address});
+            let result = call("terminal.kill", target.clone())
+                .or_else(|e| if e.kind() == Some("not_found") { Ok(Value::Null) } else { Err(e) })
+                .and_then(|_| call("terminal.rm", target));
             if let Err(e) = result
                 && e.kind() != Some("not_found")
             {

@@ -398,6 +398,80 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                 close = true;
             }
         }
+        ModalState::ConfirmKill { address, name } => {
+            let resp = Modal::new(Id::unique("confirm_kill_modal")).show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(
+                    RichText::new(format!("Kill {name}?"))
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "The agent stops and its terminal is removed from Herdr. Claude can pick the conversation up again with `claude --resume`.",
+                    )
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    let kill = egui::Button::new(RichText::new("Kill").color(theme::ON_ACCENT))
+                        .fill(theme::STATUS_DELETED);
+                    if ui.add(kill).clicked() {
+                        commands.push(UiCommand::KillTerminal(address.clone()));
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
+        ModalState::RenameTerminal { address, name } => {
+            let resp = Modal::new(Id::unique("rename_terminal_modal")).show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.label(
+                    RichText::new(format!("Rename {address}"))
+                        .strong()
+                        .size(15.0)
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Shown on the tab and in the sidebar. Leave it empty to go back to the default.")
+                        .small(),
+                );
+                let name_resp = ui.add(
+                    TextEdit::singleline(name)
+                        .desired_width(340.0)
+                        .hint_text("dev server"),
+                );
+                let enter = name_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                name_resp.request_focus();
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    let save = egui::Button::new(RichText::new("Rename").color(theme::ON_ACCENT))
+                        .fill(theme::ACCENT);
+                    if ui.add(save).clicked() || enter {
+                        commands.push(UiCommand::SetTerminalTitle {
+                            address: address.clone(),
+                            title: name.trim().to_owned(),
+                        });
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
         ModalState::NewFile { tree, dir, name } => {
             let resp = Modal::new(Id::unique("new_file_modal")).show(ctx, |ui| {
                 ui.set_min_width(360.0);

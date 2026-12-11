@@ -258,8 +258,17 @@ impl GitDeckApp {
     /// An agent tab whose terminal left the list keeps its last screen, marked finished;
     /// a reconnect lists it again.
     fn note_agent_changes(&mut self, next: &[Terminal]) {
-        for agent in self.tabs.iter_mut().filter_map(|t| t.agent.as_mut()) {
-            agent.finished = !next.iter().any(|t| t.address == agent.address);
+        for tab in &mut self.tabs {
+            let Some(agent) = tab.agent.as_mut() else {
+                continue;
+            };
+            match next.iter().find(|t| t.address == agent.address) {
+                Some(t) => {
+                    agent.finished = false;
+                    t.tab_title().clone_into(&mut tab.title);
+                }
+                None => agent.finished = true,
+            }
         }
     }
 
@@ -273,7 +282,7 @@ impl GitDeckApp {
             return;
         }
         let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
-        let title = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
+        let title = terminal.map_or(address.clone(), |t| t.tab_title().to_owned());
         let (repo_root, repo_name) = self
             .herdr_agents
             .iter()
@@ -976,6 +985,28 @@ impl GitDeckApp {
                 UiCommand::NewTerminal(folder) => {
                     let argv = Vec::new();
                     self.herdr.request(HerdrRequest::OpenShell { folder, argv });
+                }
+                UiCommand::RenameTerminal(address) => {
+                    let name = self
+                        .herdr_terminals
+                        .iter()
+                        .find(|t| t.address == address)
+                        .and_then(|t| t.custom_title())
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.modal = Some(ModalState::RenameTerminal { address, name });
+                }
+                UiCommand::ConfirmKill(address) => {
+                    let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
+                    if terminal.is_some_and(Terminal::is_agent) {
+                        let name = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
+                        self.modal = Some(ModalState::ConfirmKill { address, name });
+                    } else {
+                        self.herdr.request(HerdrRequest::Kill { address });
+                    }
+                }
+                UiCommand::SetTerminalTitle { address, title } => {
+                    self.herdr.request(HerdrRequest::Rename { address, title });
                 }
                 UiCommand::KillTerminal(address) => {
                     self.herdr.request(HerdrRequest::Kill { address });

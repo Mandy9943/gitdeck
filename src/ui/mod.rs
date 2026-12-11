@@ -52,6 +52,13 @@ pub enum UiCommand {
     DockerLogs(gitdeck::docker::Target),
     DockerShell(String),
     KillTerminal(String),
+    RenameTerminal(String),
+    /// Asks first for an agent, whose conversation ends with it.
+    ConfirmKill(String),
+    SetTerminalTitle {
+        address: String,
+        title: String,
+    },
     LaunchAgent {
         project: PathBuf,
         folder: PathBuf,
@@ -503,6 +510,14 @@ pub enum ModalState {
         repo_root: PathBuf,
         name: String,
         base: String,
+    },
+    RenameTerminal {
+        address: String,
+        name: String,
+    },
+    ConfirmKill {
+        address: String,
+        name: String,
     },
     ConfirmDocker {
         action: gitdeck::docker::Action,

@@ -18,7 +18,9 @@ terminal multiplexer: `$HC_TERMINAL_ID` is your terminal address. To start, talk
 for or read other agents and programs, use the `hc` CLI; run `hc --skill` once to learn it \
 (for example `hc run` in a repo folder to start a sub-agent, `hc send` to message one, \
 `hc wait` to wait for its result). Do not use the `herdr` CLI or skills that require \
-HERDR_ENV=1: they do not apply here.";
+HERDR_ENV=1: they do not apply here. The user watches you in GitDeck; when asked to name \
+or rename your tab, run `hc label $HC_TERMINAL_ID gitdeck.title=\"short name\"` \
+(`gitdeck.title=` removes it).";
 
 /// Adds `prompt` to a Claude launch, unless it is empty or the user already passed one.
 pub fn with_briefing(argv: &[String], prompt: &str) -> Vec<String> {

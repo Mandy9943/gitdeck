@@ -393,6 +393,13 @@ fn tab_context_menu(
             ui.close();
         }
     }
+    if let Some(agent) = &tab.agent {
+        ui.separator();
+        if ui.button("Rename…").clicked() {
+            commands.push(UiCommand::RenameTerminal(agent.address.clone()));
+            ui.close();
+        }
+    }
     if tab.is_file_tab() {
         ui.separator();
         file_location_menu(

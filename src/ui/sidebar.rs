@@ -463,6 +463,23 @@ fn show_agent_overview_row(
             address: agent.address.clone(),
         });
     }
+    resp.context_menu(|ui| terminal_menu(ui, &agent.address, commands));
+}
+
+fn terminal_menu(ui: &mut Ui, address: &str, commands: &mut Vec<UiCommand>) {
+    let address = address.to_owned();
+    if ui.button("Open").clicked() {
+        commands.push(UiCommand::OpenAgent {
+            address: address.clone(),
+        });
+    }
+    if ui.button("Rename…").clicked() {
+        commands.push(UiCommand::RenameTerminal(address.clone()));
+    }
+    ui.separator();
+    if ui.button("Kill…").clicked() {
+        commands.push(UiCommand::ConfirmKill(address));
+    }
 }
 
 /// The opened folder itself: where an orchestrator agent usually runs, above its repos.
@@ -583,6 +600,7 @@ fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<U
                 address: agent.address.clone(),
             });
         }
+        resp.context_menu(|ui| terminal_menu(ui, &agent.address, commands));
     }
 }
 

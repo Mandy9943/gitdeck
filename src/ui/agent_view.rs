@@ -80,15 +80,19 @@ fn show_agent_header(
         }
         let is_shell = terminal.is_some_and(Terminal::is_gitdeck_shell);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if is_shell {
-                if ui
-                    .add_enabled(!agent.finished, egui::Button::new("Kill"))
-                    .on_hover_text("End this terminal and what runs in it")
-                    .clicked()
-                {
-                    commands.push(UiCommand::KillTerminal(address.clone()));
-                }
-            } else if ui.button("Open in Herdr").clicked() {
+            let rename = ui
+                .add_enabled(!agent.finished, egui::Button::new("Rename"))
+                .on_hover_text("Name this tab; the agent can too, with hc label");
+            if rename.clicked() {
+                commands.push(UiCommand::RenameTerminal(address.clone()));
+            }
+            let kill = ui
+                .add_enabled(!agent.finished, egui::Button::new("Kill"))
+                .on_hover_text("End it and remove its terminal from Herdr");
+            if kill.clicked() {
+                commands.push(UiCommand::ConfirmKill(address.clone()));
+            }
+            if !is_shell && ui.button("Open in Herdr").clicked() {
                 commands.push(UiCommand::AgentFocusInHerdr(address.clone()));
             }
             if ui

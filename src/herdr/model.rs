@@ -80,6 +80,15 @@ impl AgentState {
 }
 
 pub const SEEN_LABEL: &str = "herdr.seen";
+/// A name the user gives a terminal in GitDeck, or the agent gives itself with
+/// `hc label $HC_TERMINAL_ID gitdeck.title=...`.
+pub const TITLE_LABEL: &str = "gitdeck.title";
+
+/// `terminal.label` params that set the title; an empty one removes it.
+pub fn rename_labels(address: &str, title: &str) -> serde_json::Value {
+    serde_json::json!({ "terminal": address, "labels": { TITLE_LABEL: title.trim() } })
+}
+
 /// Marks the terminals GitDeck opened as plain shells (dev servers, commands).
 pub const SHELL_LABEL: &str = "gitdeck.shell";
 
@@ -138,7 +147,22 @@ impl Terminal {
         }
     }
 
+    pub fn custom_title(&self) -> Option<&str> {
+        self.labels
+            .get(TITLE_LABEL)
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+    }
+
+    /// The tab shows only a title someone chose; a shell's own title is a long prompt.
+    pub fn tab_title(&self) -> &str {
+        self.custom_title().unwrap_or(&self.address)
+    }
+
     pub fn display_name(&self) -> &str {
+        if let Some(title) = self.custom_title() {
+            return title;
+        }
         non_empty(&self.title)
             .or_else(|| non_empty(&self.name))
             .unwrap_or(&self.address)
@@ -444,6 +468,26 @@ mod tests {
         let shell = term(json!({ "labels": params["labels"].clone() }));
         assert!(shell.is_gitdeck_shell());
         assert!(!term(json!({})).is_gitdeck_shell());
+    }
+
+    #[test]
+    fn a_title_given_in_gitdeck_or_by_the_agent_wins_everywhere() {
+        let named = term(json!({"address": "t16", "title": "cesar@host: ~/aulas",
+            "labels": {"gitdeck.title": "dev server"}}));
+        assert_eq!(named.display_name(), "dev server");
+        assert_eq!(named.tab_title(), "dev server");
+        let plain = term(json!({"address": "t16", "title": "cesar@host: ~/aulas"}));
+        assert_eq!(plain.tab_title(), "t16", "a shell's long title stays off the tab");
+        let blank = term(json!({"address": "t16", "labels": {"gitdeck.title": "  "}}));
+        assert_eq!(blank.tab_title(), "t16");
+    }
+
+    #[test]
+    fn renaming_trims_and_an_empty_name_clears_the_label() {
+        let set = rename_labels("t16", " api ");
+        assert_eq!(set["labels"]["gitdeck.title"], "api");
+        let clear = rename_labels("t16", "");
+        assert_eq!(clear["labels"]["gitdeck.title"], "", "hc removes a label set to empty");
     }
 
     #[test]
