@@ -33,8 +33,10 @@ pub enum HerdrRequest {
     FocusInHerdr {
         address: String,
     },
+    /// A shell, or `argv` (docker logs, docker exec) when given, in a GitDeck tab.
     OpenShell {
         folder: PathBuf,
+        argv: Vec<String>,
     },
     Kill {
         address: String,
@@ -197,8 +199,8 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                 });
             }
         }
-        HerdrRequest::OpenShell { folder } => {
-            let params = gitdeck::herdr::model::shell_run_params(&folder);
+        HerdrRequest::OpenShell { folder, argv } => {
+            let params = gitdeck::herdr::model::shell_run_params(&folder, &argv);
             match call("terminal.run", params) {
                 Ok(reply) => match reply["address"].as_str() {
                     Some(address) => out.emit(HerdrEvent::Launched {

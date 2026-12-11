@@ -8,6 +8,7 @@ use egui::{
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
+use crate::ui::containers::{DockerView, show_containers};
 use crate::git::worktree::{TreeRoot, join_rel};
 use crate::git::{ChangeKind, DiffSource, FileChange};
 use crate::theme;
@@ -41,6 +42,7 @@ pub fn show_sidebar(
     only_changed_repos: &mut bool,
     sidebar_width: &mut f32,
     agents: &HashMap<PathBuf, Vec<Terminal>>,
+    containers: Option<&DockerView>,
     commands: &mut Vec<UiCommand>,
 ) {
     let frame = Frame::NONE
@@ -63,6 +65,12 @@ pub fn show_sidebar(
             );
             inner_ui.shrink_clip_rect(panel_rect);
             let ui = &mut inner_ui;
+
+            show_view_switch(ui, containers.is_some(), commands);
+            if let Some(view) = containers {
+                show_containers(ui, view, commands);
+                return;
+            }
 
             ui.horizontal(|ui| {
                 ui.label(section_label(format!("REPOSITORIES · {}", repos.len())));
@@ -498,6 +506,18 @@ fn show_workspace_card(
                 show_repo_card_agents(ui, workspace_agents, commands);
             }
         });
+}
+
+fn show_view_switch(ui: &mut Ui, containers: bool, commands: &mut Vec<UiCommand>) {
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!containers, "Repositories").clicked() && containers {
+            commands.push(UiCommand::ShowContainers(false));
+        }
+        if ui.selectable_label(containers, "Containers").clicked() && !containers {
+            commands.push(UiCommand::ShowContainers(true));
+        }
+    });
+    ui.add_space(6.0);
 }
 
 fn terminal_button(ui: &mut Ui, folder: &Path, commands: &mut Vec<UiCommand>) {

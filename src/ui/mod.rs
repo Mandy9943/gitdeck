@@ -1,5 +1,6 @@
 pub mod agent_term;
 pub mod agent_view;
+pub mod containers;
 pub mod diff_view;
 pub mod editor_view;
 pub mod graph;
@@ -44,6 +45,12 @@ pub enum UiCommand {
     AgentFocusInHerdr(String),
     /// A shell in this folder, in a new tab.
     NewTerminal(PathBuf),
+    /// The sidebar shows containers instead of repositories.
+    ShowContainers(bool),
+    Docker(gitdeck::docker::Action, gitdeck::docker::Target),
+    ConfirmDocker(gitdeck::docker::Action, gitdeck::docker::Target),
+    DockerLogs(gitdeck::docker::Target),
+    DockerShell(String),
     KillTerminal(String),
     LaunchAgent {
         folder: PathBuf,
@@ -486,6 +493,10 @@ pub enum ModalState {
         repo_root: PathBuf,
         name: String,
         base: String,
+    },
+    ConfirmDocker {
+        action: gitdeck::docker::Action,
+        target: gitdeck::docker::Target,
     },
     ErrorDetails {
         title: String,

@@ -83,12 +83,13 @@ pub const SEEN_LABEL: &str = "herdr.seen";
 /// Marks the terminals GitDeck opened as plain shells (dev servers, commands).
 pub const SHELL_LABEL: &str = "gitdeck.shell";
 
-/// `terminal.run` params for a shell in `folder`. With no parent it keeps running
-/// after GitDeck closes (a dev server survives a restart and shows up again under
-/// TERMINALS); `rm` lets `exit` or Kill remove it.
-pub fn shell_run_params(folder: &Path) -> serde_json::Value {
+/// `terminal.run` params for `argv` in `folder`; an empty `argv` is the machine's
+/// shell. With no parent it keeps running after GitDeck closes (a dev server
+/// survives a restart and shows up again under TERMINALS); `rm` lets `exit` or Kill
+/// remove it.
+pub fn shell_run_params(folder: &Path, argv: &[String]) -> serde_json::Value {
     serde_json::json!({
-        "argv": [],
+        "argv": argv,
         "cwd": folder.display().to_string(),
         "no_parent": true,
         "rm": true,
@@ -431,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_gitdeck_shell_starts_in_its_folder_and_cleans_up_after_exit() {
-        let params = shell_run_params(Path::new("/w/api"));
+        let params = shell_run_params(Path::new("/w/api"), &[]);
         assert_eq!(params["cwd"], "/w/api");
         assert_eq!(
             params["argv"],

@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub sidebar_width: f32,
     pub history_height: f32,
     pub history_visible: bool,
+    pub containers_view: bool,
 }
 
 impl Default for AppConfig {
@@ -31,6 +32,7 @@ impl Default for AppConfig {
             sidebar_width: 360.0,
             history_height: 260.0,
             history_visible: true,
+            containers_view: false,
         }
     }
 }

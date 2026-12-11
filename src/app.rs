@@ -9,7 +9,9 @@ use egui::{Align, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stro
 use gitdeck::herdr::model::{AgentState, Terminal, agents_by_repo};
 
 use crate::config::AppConfig;
+use crate::docker_service::{DockerEvent, DockerHandle};
 use crate::herdr_watch::AgentWatch;
+use crate::ui::containers::DockerView;
 use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
@@ -56,6 +58,8 @@ pub struct GitDeckApp {
     last_focus_refresh: Instant,
     layout_dirty: bool,
     herdr: HerdrHandle,
+    docker: DockerHandle,
+    docker_view: DockerView,
     herdr_conn: ConnState,
     herdr_terminals: Vec<Terminal>,
     herdr_agents: HashMap<PathBuf, Vec<Terminal>>,
@@ -71,6 +75,8 @@ impl GitDeckApp {
         let config = AppConfig::load();
         let worker = WorkerHandle::new(cc.egui_ctx.clone());
         let herdr = HerdrHandle::start(cc.egui_ctx.clone());
+        let docker = DockerHandle::start(cc.egui_ctx.clone());
+        docker.set_shown(config.containers_view);
         let initial_ws = cli_workspace
             .filter(|p| p.exists())
             .or_else(|| config.last_workspace.clone().filter(|p| p.exists()));
@@ -102,6 +108,8 @@ impl GitDeckApp {
             last_focus_refresh: Instant::now(),
             layout_dirty: false,
             herdr,
+            docker,
+            docker_view: DockerView::default(),
             herdr_conn: ConnState::Connecting,
             herdr_terminals: Vec::new(),
             herdr_agents: HashMap::new(),
@@ -332,6 +340,31 @@ impl GitDeckApp {
         let mut roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
         roots.extend(self.workspace.clone());
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
+    }
+
+    fn drain_docker_events(&mut self) {
+        while let Some(event) = self.docker.try_recv() {
+            match event {
+                DockerEvent::Snapshot(Ok(snapshot)) => {
+                    self.docker_view.groups = snapshot.groups;
+                    self.docker_view.images = snapshot.images;
+                    self.docker_view.error = None;
+                    self.docker_view.loaded = true;
+                }
+                DockerEvent::Snapshot(Err(error)) => {
+                    self.docker_view.error = Some(error);
+                    self.docker_view.loaded = true;
+                }
+                DockerEvent::Done(label) => self.push_toast(label, None, false),
+                DockerEvent::Error(text) => self.push_toast(text, None, true),
+            }
+        }
+    }
+
+    /// Logs and shells of containers run in an hc terminal tab, like any console.
+    fn open_docker_terminal(&mut self, argv: Vec<String>) {
+        let folder = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        self.herdr.request(HerdrRequest::OpenShell { folder, argv });
     }
 
     fn drain_herdr_events(&mut self, ctx: &egui::Context) {
@@ -907,8 +940,24 @@ impl GitDeckApp {
                 UiCommand::AgentInterrupt(address) => {
                     self.herdr.request(HerdrRequest::Interrupt { address });
                 }
+                UiCommand::ShowContainers(show) => {
+                    self.config.containers_view = show;
+                    self.config.save();
+                    self.docker.set_shown(show);
+                }
+                UiCommand::Docker(action, target) => self.docker.run(action, target),
+                UiCommand::ConfirmDocker(action, target) => {
+                    self.modal = Some(ModalState::ConfirmDocker { action, target });
+                }
+                UiCommand::DockerLogs(target) => {
+                    self.open_docker_terminal(gitdeck::docker::logs_argv(&target));
+                }
+                UiCommand::DockerShell(name) => {
+                    self.open_docker_terminal(gitdeck::docker::shell_argv(&name));
+                }
                 UiCommand::NewTerminal(folder) => {
-                    self.herdr.request(HerdrRequest::OpenShell { folder });
+                    let argv = Vec::new();
+                    self.herdr.request(HerdrRequest::OpenShell { folder, argv });
                 }
                 UiCommand::KillTerminal(address) => {
                     self.herdr.request(HerdrRequest::Kill { address });
@@ -1585,6 +1634,23 @@ impl GitDeckApp {
                     {
                         commands.push(UiCommand::ToggleHistory);
                     }
+                    if self.docker_view.loaded && self.docker_view.error.is_none() {
+                        let running = self.docker_view.running();
+                        let color = if running > 0 {
+                            theme::STATUS_SUCCESS
+                        } else {
+                            theme::TEXT_MUTED
+                        };
+                        let text = format!("Docker ● {running}/{}", self.docker_view.total());
+                        if ui
+                            .add(egui::Button::new(RichText::new(text).small().color(color)).frame(false))
+                            .on_hover_text("Running containers; click to show or hide them")
+                            .clicked()
+                        {
+                            let show = !self.config.containers_view;
+                            commands.push(UiCommand::ShowContainers(show));
+                        }
+                    }
                     if let Some(tab) = active_tab {
                         segment(
                             ui,
@@ -1680,6 +1746,7 @@ impl eframe::App for GitDeckApp {
 
         self.drain_worker_events(&ctx);
         self.drain_herdr_events(&ctx);
+        self.drain_docker_events();
         self.poll_agent_activity(&ctx, focused);
         self.tick_agent_tab(&ctx);
 
@@ -1713,6 +1780,7 @@ impl eframe::App for GitDeckApp {
             &mut self.only_changed_repos,
             &mut self.config.sidebar_width,
             &self.herdr_agents,
+            self.config.containers_view.then_some(&self.docker_view),
             &mut commands,
         );
 

@@ -436,6 +436,47 @@ pub fn show_modals(
                 close = true;
             }
         }
+        ModalState::ConfirmDocker { action, target } => {
+            let (heading, question) = match target {
+                gitdeck::docker::Target::Container(name) => (
+                    "Remove container",
+                    format!("Remove \"{name}\"? It is stopped first if running; its data outside volumes is lost."),
+                ),
+                gitdeck::docker::Target::Project(name) => (
+                    "Compose down",
+                    format!("Stop and remove every container and network of \"{name}\"? Volumes are kept."),
+                ),
+                gitdeck::docker::Target::Image(name) => (
+                    "Remove image",
+                    format!("Remove the image \"{name}\"? Docker refuses while a container uses it."),
+                ),
+                gitdeck::docker::Target::DanglingImages => (
+                    "Remove unused images",
+                    "Remove every image with no tag (dangling)? Tagged images are kept.".to_owned(),
+                ),
+            };
+            let resp = Modal::new(Id::unique("confirm_docker_modal")).show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(RichText::new(heading).strong().size(15.0).color(theme::TEXT_BRIGHT));
+                ui.add_space(6.0);
+                ui.label(RichText::new(question).color(theme::TEXT_PRIMARY));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    let confirm = egui::Button::new(RichText::new(heading).color(theme::ON_ACCENT))
+                        .fill(theme::STATUS_DELETED);
+                    if ui.add(confirm).clicked() {
+                        commands.push(UiCommand::Docker(*action, target.clone()));
+                        close = true;
+                    }
+                });
+            });
+            if resp.backdrop_response.clicked() || esc {
+                close = true;
+            }
+        }
         ModalState::ErrorDetails { title, details } => {
             let resp = Modal::new(Id::unique("error_details_modal")).show(ctx, |ui| {
                 ui.set_min_width(500.0);
