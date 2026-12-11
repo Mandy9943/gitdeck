@@ -1,3 +1,4 @@
+use gitdeck::herdr::model::AgentState;
 use egui::{Color32, CornerRadius, Margin, Stroke, Visuals};
 
 use crate::git::{ChangeKind, RefKind};
@@ -27,6 +28,26 @@ pub const STATUS_DELETED: Color32 = Color32::from_rgb(0xF0, 0x85, 0x7A);
 pub const STATUS_CONFLICTED: Color32 = Color32::from_rgb(0xE4, 0x67, 0x67);
 pub const STATUS_ERROR: Color32 = Color32::from_rgb(0xF1, 0x4C, 0x4C);
 pub const STATUS_SUCCESS: Color32 = Color32::from_rgb(0x4E, 0xC9, 0xB0);
+
+pub fn agent_state_color(state: AgentState) -> Color32 {
+    match state {
+        AgentState::NeedsYou => STATUS_ERROR,
+        AgentState::Working => STATUS_MODIFIED,
+        AgentState::Done => STATUS_ADDED,
+        AgentState::Idle => TEXT_MUTED,
+        AgentState::NoStatus => BORDER_STRONG,
+    }
+}
+
+pub fn agent_state_label(state: AgentState) -> &'static str {
+    match state {
+        AgentState::NeedsYou => "needs you",
+        AgentState::Working => "working",
+        AgentState::Done => "done",
+        AgentState::Idle => "idle",
+        AgentState::NoStatus => "no status",
+    }
+}
 
 pub const DIFF_ADD_BG: Color32 = Color32::from_rgb(0x12, 0x26, 0x1A);
 pub const DIFF_ADD_WORD_BG: Color32 = Color32::from_rgb(0x1F, 0x4A, 0x2C);

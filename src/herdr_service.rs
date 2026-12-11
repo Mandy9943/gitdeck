@@ -184,9 +184,9 @@ fn call(method: &str, params: Value) -> Result<Value, ClientError> {
 
 fn error_text(e: &ClientError) -> String {
     match e.kind() {
-        Some("unavailable") => "El agente está esperando su nuevo shell".to_owned(),
+        Some("unavailable") => "The agent is waiting for its new shell".to_owned(),
         _ => match e {
-            ClientError::Io(_) => format!("Herdr no responde: {e}"),
+            ClientError::Io(_) => format!("Herdr is not responding: {e}"),
             _ => e.to_string(),
         },
     }
@@ -224,7 +224,7 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
             match call("terminal.send", params) {
                 Ok(_) => out.emit(HerdrEvent::Done {
                     address: Some(address),
-                    label: "Mensaje enviado".into(),
+                    label: "Message sent".into(),
                 }),
                 Err(e) if e.kind() == Some("blocked") && !force => {
                     out.emit(HerdrEvent::SendBlocked { address, text })
@@ -239,7 +239,7 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
             match call("terminal.interrupt", json!({"terminal": address})) {
                 Ok(_) => out.emit(HerdrEvent::Done {
                     address: Some(address),
-                    label: "Interrumpido".into(),
+                    label: "Interrupted".into(),
                 }),
                 Err(e) => out.emit(HerdrEvent::Error {
                     address: Some(address),
@@ -287,7 +287,7 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
             match result {
                 Ok(_) => out.emit(HerdrEvent::Done {
                     address: None,
-                    label: format!("Agente lanzado en {repo_name}"),
+                    label: format!("Agent launched in {repo_name}"),
                 }),
                 Err(text) => out.emit(HerdrEvent::Error {
                     address: None,
@@ -301,7 +301,7 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
 fn run_herdr_app(args: &[String]) -> Result<String, String> {
     let output = Command::new("herdr-app").args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            "herdr-app no está instalado (no está en PATH)".to_owned()
+            "herdr-app is not installed (not on PATH)".to_owned()
         } else {
             format!("herdr-app: {e}")
         }
@@ -317,7 +317,7 @@ fn run_herdr_app(args: &[String]) -> Result<String, String> {
         stderr.trim().to_owned()
     };
     if detail.contains("no Herdr window") {
-        Err("Abrí Herdr para usar esta acción".to_owned())
+        Err("Open Herdr to use this action".to_owned())
     } else {
         Err(format!("herdr-app: {detail}"))
     }

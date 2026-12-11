@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gitdeck::herdr::model::{AgentState, Terminal};
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Key, Label, Layout, Margin, Modifiers,
@@ -24,6 +27,7 @@ pub fn show_sidebar(
     active_repo_root: Option<&Path>,
     only_changed_repos: &mut bool,
     sidebar_width: &mut f32,
+    agents: &HashMap<PathBuf, Vec<Terminal>>,
     commands: &mut Vec<UiCommand>,
 ) {
     let frame = Frame::NONE
@@ -77,7 +81,11 @@ pub fn show_sidebar(
                         let is_active = active_repo_root == Some(repo.entry.root.as_path());
                         let card_id = repo.entry.root.clone();
                         ui.push_id(card_id, |ui| {
-                            show_repo_card(ui, repo, is_active, commands);
+                            let repo_agents = agents
+                                .get(&repo.entry.root)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default();
+                            show_repo_card(ui, repo, is_active, repo_agents, commands);
                         });
                     }
                     if !any_shown {
@@ -108,6 +116,7 @@ fn show_repo_card(
     ui: &mut Ui,
     repo: &mut RepoUiState,
     is_active: bool,
+    agents: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
     let (fill, border) = if is_active {
@@ -124,7 +133,7 @@ fn show_repo_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            show_repo_card_header(ui, repo, commands);
+            show_repo_card_header(ui, repo, agents, commands);
 
             if let Some(err) = &repo.entry.error {
                 ui.label(RichText::new(err).small().color(theme::STATUS_ERROR));
@@ -134,13 +143,21 @@ fn show_repo_card(
             if repo.entry.enabled && has_changes && repo.changes_expanded {
                 show_repo_card_changes(ui, repo, commands);
             }
+            if !agents.is_empty() {
+                show_repo_card_agents(ui, agents, commands);
+            }
             if repo.files.visible {
                 show_repo_card_files(ui, repo, commands);
             }
         });
 }
 
-fn show_repo_card_header(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Vec<UiCommand>) {
+fn show_repo_card_header(
+    ui: &mut Ui,
+    repo: &mut RepoUiState,
+    agents: &[Terminal],
+    commands: &mut Vec<UiCommand>,
+) {
     let repo_root = repo.entry.root.clone();
     let status = &repo.entry.status;
     let changes = status.total_changes();
@@ -187,6 +204,19 @@ fn show_repo_card_header(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Vec
             {
                 commands.push(UiCommand::ToggleFileTree(repo_root.clone()));
             }
+
+            if icons::glyph_button(
+                ui,
+                Glyph::Plus,
+                vec2(18.0, 18.0),
+                theme::TEXT_MUTED,
+                "Launch a Herdr agent here",
+            )
+            .clicked()
+            {
+                commands.push(UiCommand::OpenNewAgentModal(repo_root.clone()));
+            }
+            show_agent_badge(ui, agents);
 
             if changes > 0 && repo.entry.enabled {
                 let arrow = if repo.changes_expanded {
@@ -257,6 +287,77 @@ fn show_repo_card_header(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Vec
         )
         .truncate(),
     );
+}
+
+fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
+    let reporting: Vec<AgentState> = agents
+        .iter()
+        .filter(|t| t.reported)
+        .map(Terminal::agent_state)
+        .collect();
+    let Some(worst) = reporting.iter().copied().max_by_key(|s| s.severity()) else {
+        return;
+    };
+    Frame::NONE
+        .fill(theme::agent_state_color(worst))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("{} agent{}", reporting.len(), if reporting.len() == 1 { "" } else { "s" }))
+                    .size(11.0)
+                    .strong()
+                    .color(theme::ON_ACCENT),
+            );
+        })
+        .response
+        .on_hover_text(format!("Herdr: most urgent is {}", theme::agent_state_label(worst)));
+}
+
+fn show_repo_card_agents(ui: &mut Ui, agents: &[Terminal], commands: &mut Vec<UiCommand>) {
+    ui.add_space(2.0);
+    ui.label(section_label("AGENTS"));
+    for agent in agents {
+        let state = agent.agent_state();
+        let dimmed = !agent.reported;
+        let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
+        let resp = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
+                ui.add(
+                    Label::new(RichText::new(agent.display_name()).size(12.0).color(name_color))
+                        .truncate(),
+                );
+                if let Some(fg) = &agent.foreground {
+                    ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
+                }
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("{} · {}", agent.address, theme::agent_state_label(state)));
+        if state == AgentState::NeedsYou
+            && let Some(status) = &agent.status
+        {
+            let detail = match (status.kind.as_deref(), status.msg.as_deref()) {
+                (Some(kind), Some(msg)) if !msg.is_empty() => format!("{kind}: {msg}"),
+                (_, Some(msg)) if !msg.is_empty() => msg.to_owned(),
+                (Some(kind), _) => kind.to_owned(),
+                _ => status.state.clone(),
+            };
+            ui.add(
+                Label::new(RichText::new(detail).size(11.0).color(theme::STATUS_ERROR)).truncate(),
+            );
+        }
+        if resp.clicked() {
+            commands.push(UiCommand::OpenAgent {
+                address: agent.address.clone(),
+            });
+        }
+    }
 }
 
 fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Vec<UiCommand>) {

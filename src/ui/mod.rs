@@ -32,6 +32,15 @@ pub fn section_label(text: impl Into<String>) -> RichText {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     PickFolder,
+    OpenAgent {
+        address: String,
+    },
+    OpenNewAgentModal(PathBuf),
+    LaunchAgent {
+        repo_root: PathBuf,
+        argv: Vec<String>,
+        task: Option<String>,
+    },
     OpenWorkspace(PathBuf),
     ForceOpenWorkspace(PathBuf),
     RefreshAll,
@@ -407,6 +416,11 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    NewAgent {
+        repo_root: PathBuf,
+        program: String,
+        task: String,
+    },
     ConfirmDiscard {
         repo_root: PathBuf,
         change: FileChange,

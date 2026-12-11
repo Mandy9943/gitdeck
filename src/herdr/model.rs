@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -271,6 +272,44 @@ pub fn repo_for<'a>(dir: &Path, roots: &'a [PathBuf]) -> Option<&'a Path> {
         .map(PathBuf::as_path)
 }
 
+fn canonical(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Live terminals grouped under the repository they work in, most urgent first;
+/// terminals that never reported a status (plain shells) go last.
+pub fn agents_by_repo(
+    terminals: &[Terminal],
+    roots: &[PathBuf],
+) -> HashMap<PathBuf, Vec<Terminal>> {
+    let canonical_roots: Vec<PathBuf> = roots.iter().map(|r| canonical(r)).collect();
+    let mut grouped: HashMap<PathBuf, Vec<Terminal>> = HashMap::new();
+    for t in terminals {
+        let dir = canonical(Path::new(t.work_dir()));
+        let Some(found) = repo_for(&dir, &canonical_roots) else {
+            continue;
+        };
+        let idx = canonical_roots
+            .iter()
+            .position(|r| r == found)
+            .unwrap_or_default();
+        grouped
+            .entry(roots[idx].clone())
+            .or_default()
+            .push(t.clone());
+    }
+    for list in grouped.values_mut() {
+        list.sort_by_key(|t| {
+            (
+                !t.reported,
+                Reverse(t.agent_state().severity()),
+                t.address.clone(),
+            )
+        });
+    }
+    grouped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +529,34 @@ mod tests {
             matches!(missed, Some(Notification::Missed { seq: 57, ref terminals }) if terminals.len() == 1)
         );
         assert!(parse_notification(&json!({"jsonrpc": "2.0", "id": 1, "result": {}})).is_none());
+    }
+
+    #[test]
+    fn agents_by_repo_groups_and_orders() {
+        let roots = vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")];
+        let st = |s: &str| json!({"state": s});
+        let terminals = vec![
+            term(json!({"address": "t1", "cwd": "/w/a", "reported": false})),
+            term(
+                json!({"address": "t2", "cwd": "/w/a/src", "status": st("working"), "reported": true}),
+            ),
+            term(
+                json!({"address": "t3", "cwd": "/w/a", "status": st("blocked"), "reported": true}),
+            ),
+            term(json!({"address": "t4", "cwd": "/w/b", "status": st("idle"), "reported": true})),
+            term(
+                json!({"address": "t5", "cwd": "/elsewhere", "status": st("working"), "reported": true}),
+            ),
+        ];
+        let grouped = agents_by_repo(&terminals, &roots);
+        let addrs = |root: &str| -> Vec<String> {
+            grouped[Path::new(root)]
+                .iter()
+                .map(|t| t.address.clone())
+                .collect()
+        };
+        assert_eq!(addrs("/w/a"), vec!["t3", "t2", "t1"]);
+        assert_eq!(addrs("/w/b"), vec!["t4"]);
+        assert_eq!(grouped.len(), 2);
     }
 }
