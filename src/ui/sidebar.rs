@@ -66,6 +66,11 @@ pub fn show_sidebar(
                 });
             });
             ui.add_space(4.0);
+            let all_agents = agents_overview(repos, workspace, agents);
+            if !all_agents.is_empty() {
+                show_agents_panel(ui, &all_agents, commands);
+                ui.add_space(8.0);
+            }
             if let Some(workspace) = workspace {
                 show_workspace_card(ui, workspace, agents, commands);
                 ui.add_space(8.0);
@@ -317,6 +322,106 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
         })
         .response
         .on_hover_text(format!("Herdr: most urgent is {}", theme::agent_state_label(worst)));
+}
+
+/// Every agent in one list, most urgent first, named by where it works.
+fn agents_overview<'a>(
+    repos: &[RepoUiState],
+    workspace: Option<&Path>,
+    agents: &'a HashMap<PathBuf, Vec<Terminal>>,
+) -> Vec<(&'a Terminal, String)> {
+    let place_of = |root: &PathBuf| {
+        repos
+            .iter()
+            .find(|r| &r.entry.root == root)
+            .map(|r| r.entry.name.clone())
+            .or_else(|| {
+                workspace
+                    .filter(|w| *w == root.as_path())
+                    .and_then(|w| w.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| root.display().to_string())
+    };
+    let mut list: Vec<(&Terminal, String)> = agents
+        .iter()
+        .flat_map(|(root, terms)| {
+            let place = place_of(root);
+            terms
+                .iter()
+                .filter(|t| t.is_agent())
+                .map(move |t| (t, place.clone()))
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.0.agent_state()
+            .severity()
+            .cmp(&a.0.agent_state().severity())
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.address.cmp(&b.0.address))
+    });
+    list
+}
+
+fn show_agents_panel(ui: &mut Ui, agents: &[(&Terminal, String)], commands: &mut Vec<UiCommand>) {
+    ui.label(section_label(format!("AGENTS · {}", agents.len())));
+    ui.add_space(2.0);
+    Frame::NONE
+        .fill(theme::BG_RAISED)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical()
+                .id_salt("agents_overview_scroll")
+                .max_height(170.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (agent, place) in agents {
+                        show_agent_overview_row(ui, agent, place, commands);
+                    }
+                });
+        });
+}
+
+fn show_agent_overview_row(
+    ui: &mut Ui,
+    agent: &Terminal,
+    place: &str,
+    commands: &mut Vec<UiCommand>,
+) {
+    let state = agent.agent_state();
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+            ui.painter()
+                .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
+            ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
+            let program = agent.foreground.as_ref().map_or("", |fg| fg.name.as_str());
+            ui.label(
+                RichText::new(format!("{} {program}", agent.display_name()))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(theme::agent_state_label(state))
+                        .size(11.0)
+                        .color(theme::agent_state_color(state)),
+                );
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(agent.work_dir());
+    if resp.clicked() {
+        commands.push(UiCommand::OpenAgent {
+            address: agent.address.clone(),
+        });
+    }
 }
 
 /// The opened folder itself: where an orchestrator agent usually runs, above its repos.

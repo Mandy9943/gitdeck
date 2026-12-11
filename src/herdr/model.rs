@@ -49,6 +49,13 @@ pub struct Terminal {
     pub foreground: Option<Foreground>,
     #[serde(default)]
     pub argv: Vec<String>,
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
+    /// GitDeck's own reading of an agent that reports no status (see `activity`).
+    #[serde(skip)]
+    pub inferred: Option<AgentState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +103,7 @@ impl Terminal {
     /// Shared "seen" convention from herdr-app/docs/labels.md.
     pub fn agent_state(&self) -> AgentState {
         let Some(status) = &self.status else {
-            return AgentState::NoStatus;
+            return self.inferred.unwrap_or(AgentState::NoStatus);
         };
         match status.state.as_str() {
             "blocked" | "error" => AgentState::NeedsYou,
@@ -602,5 +609,15 @@ mod tests {
         assert!(term(json!({"argv": ["/usr/local/bin/claude", "--resume"]})).is_agent());
         assert!(!term(json!({"argv": ["bash"]})).is_agent());
         assert!(!term(json!({})).is_agent());
+    }
+
+    #[test]
+    fn inferred_state_fills_in_only_without_status() {
+        let mut t = term(json!({}));
+        t.inferred = Some(AgentState::Working);
+        assert_eq!(t.agent_state(), AgentState::Working);
+        let mut reported = term(json!({"status": {"state": "idle"}}));
+        reported.inferred = Some(AgentState::Working);
+        assert_eq!(reported.agent_state(), AgentState::Idle);
     }
 }

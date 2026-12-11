@@ -47,11 +47,9 @@ exige una **nueva generación de protocolo**. Por eso GitDeck:
 | `hello` | handshake / generación | `generation` |
 | `events.subscribe` | snapshot + cambios en vivo | (ninguno: todas las terminales) |
 | `terminal.list` | snapshot puntual si hace falta | — |
-| `terminal.read` | pantalla en texto → `{text, complete, how, why}` | `terminal`, `lines` |
-| `terminal.send` | mandar un mensaje (pega + Enter); con el programa `blocked` falla con `kind: blocked` salvo `force` | `terminal`, `text` |
 | `terminal.interrupt` | botón Interrumpir | `terminal` |
-| `terminal.read` (watcher) | pantalla de la pestaña visible cada 250 ms por una conexión fija; emite solo cambios | `terminal`, `lines` |
-| `terminal.keys` | botones de teclas (↑ ↓ ← → Enter Esc Tab) para menús y diálogos | `terminal`, `keys` |
+| `terminal.attach` (viewer) | pestaña de agente = terminal real. Conexión aparte en modo framed (`hello {framed:true}`); los bytes crudos van a un emulador vt100 y las teclas vuelven como DATA en el mismo canal, más RESIZE, FOCUS y CREDIT | `terminal`, `cols`, `rows`, `history` |
+| `terminal.attach` (observer) | lee en segundo plano la pantalla de los agentes que no reportan estado, para inferir working/needs you/done | `observe: true`, `resize_notifications: true`, `history: 0` |
 | `terminal.label` | escribir `herdr.seen` | `terminal`, `labels` |
 
 Campos de `Terminal` que leemos: `address`, `name`, `title`, `cwd`,
@@ -78,52 +76,10 @@ Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Event
   nuevo agente deja elegir cualquier carpeta; Herdr usa el espacio cuyo `folder`
   coincide o crea uno con el nombre del repo o de la carpeta.
 - **Claude Code no reporta OSC 7501** (verificado el 2026-12-11: `status` null,
-  `turn 0`). GitDeck cuenta como agente a toda terminal que reporta estado o cuyo
-  programa (`foreground.name` o `argv[0]`) es un agente conocido (`KNOWN_AGENTS` en
-  `src/herdr/model.rs`), y relee cada 2 s la pantalla de los que no reportan mientras
-  su pestaña está activa. Si Herdr suma una integración de estado para Claude,
-  esto sigue funcionando y pasa a mostrar working/done.
-
-## Acciones de ventana (herdr-app)
-
-No existen en hc; se ejecutan con el CLI (`herdr-app commands` lista todas):
-
-| Acción GitDeck | Comando |
-|---|---|
-| Abrir en Herdr | `herdr-app do pane.focus '{"terminal":"t7"}'` |
-| Nuevo agente (espacio del repo existe) | `herdr-app do tab.new '{"space":…,"folder":…,"argv":[…],"task":…}'` |
-| Nuevo agente (no existe) | `herdr-app do space.new '{"name":…,"folder":…,"argv":[…],"task":…}'` |
-| Buscar el espacio | `herdr-app ls` |
-
-Sin ventana abierta, `herdr-app` falla con `no Herdr window at ~/.config/herdr-app/herdr-app.sock`.
-
-**Formato de `herdr-app ls`** (JSON; lo arma `world()` en `herdr-app/src/window.rs`):
-`{"spaces": [{"id", "name", "folder", "machine", "active", "tabs": [...]}], "recent": [...]}`.
-GitDeck busca el espacio del repo por `folder` y, si no hay, por `name`, solo entre
-los locales (`machine` vacío). Fixture de prueba: `tests/fixtures/herdr_app_ls.json`.
-
-## Dónde está cada cosa en GitDeck
-
-| Pieza | Archivo |
-|---|---|
-| Tipos, estados, eventos, mapeo a repos | `src/herdr/model.rs` |
-| Endpoint del socket | `src/herdr/endpoint.rs` |
-| Cliente JSON-RPC | `src/herdr/client.rs` |
-| Argumentos de `herdr-app` y lectura de `ls` | `src/herdr/herdr_app.rs` |
-| Hilos de conexión y pedidos | `src/herdr_service.rs` |
-| UI: tarjeta, barra, pestaña | `src/ui/sidebar.rs`, `src/app.rs`, `src/ui/agent_view.rs` |
-
-## Cuando Herdr cambie: cómo re-verificar
-
-1. Clonar (solo lectura) los tres repos y comparar contra los commits de arriba:
-   ```bash
-   git -C herdr-core diff fd5e917 -- schema/ docs/security.md
-   git -C herdr-app diff b0e6d7d -- docs/labels.md docs/commands.md
-   ```
-2. Si cambió `schema/released.openrpc.json`, revisar los métodos de la tabla.
-   Si aparece una generación de protocolo nueva, GitDeck mostrará
-   "versión incompatible" hasta adaptarlo.
-3. Revisar `CHANGELOG.md` de herdr-core y herdr-app.
-4. Actualizar commits/versión de este archivo.
-
-Un core corriendo también devuelve su API con `hc schema` o el método `rpc.discover`.
+  `turn 0`, `title` vacío). GitDeck cuenta como agente a toda terminal que reporta
+  estado o cuyo programa (`foreground.name` o `argv[0]`) es un agente conocido
+  (`KNOWN_AGENTS` en `src/herdr/model.rs`). Para los que no reportan, un observer
+  (`terminal.attach` con `observe`) lee su pantalla: "esc to interrupt" = working,
+  un menú "1. Yes" = needs you, y working→quieto = done hasta que mirás su pestaña
+  (`src/herdr/activity.rs`). Si Claude cambia esos textos, hay que ajustar
+  `screen_activity`. Si Herdr o Claude suman reporte de estado, gana el reportado.

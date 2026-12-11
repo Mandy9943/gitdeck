@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::model::{Notification, Terminal, parse_notification};
 
-const PROTOCOL_GENERATION: u32 = 1;
+pub(crate) const PROTOCOL_GENERATION: u32 = 1;
 /// hc sends a heartbeat every 15 s on an idle event stream; three missed ones mean it is gone.
 const EVENT_READ_TIMEOUT: Duration = Duration::from_secs(45);
 /// `terminal.send` may wait up to 60 s for a person's draft and `interrupt` watches ~10 s,
@@ -157,7 +157,7 @@ fn read_message(reader: &mut BufReader<UnixStream>) -> Result<Value, ClientError
     }
 }
 
-fn parse_rpc_error(err: &Value) -> RpcError {
+pub(crate) fn parse_rpc_error(err: &Value) -> RpcError {
     let data = err.get("data");
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
     RpcError {

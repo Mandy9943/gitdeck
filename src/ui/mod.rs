@@ -1,4 +1,4 @@
-pub mod agent_highlight;
+pub mod agent_term;
 pub mod agent_view;
 pub mod diff_view;
 pub mod editor_view;
@@ -39,18 +39,8 @@ pub enum UiCommand {
         address: String,
     },
     OpenNewAgentModal(PathBuf),
-    AgentSend {
-        address: String,
-        text: String,
-        force: bool,
-    },
     AgentInterrupt(String),
     ToggleHistory,
-    AgentKeys {
-        address: String,
-        keys: Vec<String>,
-    },
-    AgentSendCancelled(String),
     AgentFocusInHerdr(String),
     LaunchAgent {
         folder: PathBuf,
@@ -438,11 +428,6 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
-    ConfirmForceSend {
-        address: String,
-        text: String,
-        msg: Option<String>,
-    },
     NewAgent {
         folder: String,
         program: String,
