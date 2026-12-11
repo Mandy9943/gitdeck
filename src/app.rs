@@ -307,6 +307,12 @@ impl GitDeckApp {
 
     fn tick_agent_tab(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
+        let on_view = self
+            .active_tab
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.agent.as_ref())
+            .map(|a| a.address.as_str());
+        self.herdr.watch(on_view);
         let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
@@ -350,6 +356,7 @@ impl GitDeckApp {
         while let Some(event) = self.herdr.try_recv() {
             match event {
                 HerdrEvent::Conn(state) => self.herdr_conn = state,
+                HerdrEvent::Launched { address } => self.open_agent_tab(address),
                 HerdrEvent::Terminals(terminals) => {
                     self.note_agent_changes(&terminals);
                     self.herdr_terminals = terminals;

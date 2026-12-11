@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ use gitdeck::herdr::{endpoint, herdr_app};
 use serde_json::{Value, json};
 
 const INCOMPATIBLE_RETRY: Duration = Duration::from_secs(30);
+/// How often the visible agent's screen is re-read; the UI repaints only on change.
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnState {
@@ -72,6 +74,9 @@ pub enum HerdrEvent {
         address: Option<String>,
         label: String,
     },
+    Launched {
+        address: String,
+    },
     Error {
         address: Option<String>,
         text: String,
@@ -81,6 +86,7 @@ pub enum HerdrEvent {
 pub struct HerdrHandle {
     req_tx: mpsc::Sender<HerdrRequest>,
     evt_rx: mpsc::Receiver<HerdrEvent>,
+    watched: Arc<Mutex<Option<String>>>,
 }
 
 impl HerdrHandle {
@@ -91,13 +97,29 @@ impl HerdrHandle {
 
         let events = emitter.clone();
         thread::spawn(move || run_event_loop(&events));
+        let watched = Arc::new(Mutex::new(None));
+        let watcher = (emitter.clone(), Arc::clone(&watched));
+        thread::spawn(move || run_screen_watcher(&watcher.0, &watcher.1));
         thread::spawn(move || {
             for req in req_rx {
                 let emitter = emitter.clone();
                 thread::spawn(move || handle_request(req, &emitter));
             }
         });
-        HerdrHandle { req_tx, evt_rx }
+        HerdrHandle {
+            req_tx,
+            evt_rx,
+            watched,
+        }
+    }
+
+    /// The agent whose screen is on view, followed live; None stops following.
+    pub fn watch(&self, address: Option<&str>) {
+        if let Ok(mut w) = self.watched.lock()
+            && w.as_deref() != address
+        {
+            *w = address.map(str::to_owned);
+        }
     }
 
     pub fn request(&self, r: HerdrRequest) {
@@ -176,6 +198,54 @@ fn stream_events(out: &Emitter, attempt: &mut u32) -> Result<(), ClientError> {
         let n = stream.next()?;
         if model.apply(n) && !out.emit(HerdrEvent::Terminals(model.live())) {
             return Ok(());
+        }
+    }
+}
+
+/// Re-reads the watched screen on one long-lived connection and emits only changes,
+/// so the agent tab follows the program without a thread and handshake per read.
+fn run_screen_watcher(out: &Emitter, watched: &Mutex<Option<String>>) {
+    let mut conn: Option<Connection> = None;
+    let mut last: Option<(String, String)> = None;
+    loop {
+        thread::sleep(WATCH_INTERVAL);
+        let Some(address) = watched.lock().ok().and_then(|w| w.clone()) else {
+            last = None;
+            continue;
+        };
+        if conn.is_none() {
+            conn = endpoint::default_socket().and_then(|p| Connection::connect(&p).ok());
+        }
+        let Some(c) = conn.as_mut() else {
+            continue;
+        };
+        let reply = match c.call("terminal.read", json!({"terminal": address, "lines": 200})) {
+            Ok(r) => r,
+            Err(_) => {
+                conn = None;
+                continue;
+            }
+        };
+        let text = reply
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if last.as_ref() == Some(&(address.clone(), text.clone())) {
+            continue;
+        }
+        last = Some((address.clone(), text.clone()));
+        let screen = HerdrEvent::Screen {
+            complete: reply
+                .get("complete")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            why: reply.get("why").and_then(Value::as_str).map(str::to_owned),
+            text,
+            address,
+        };
+        if !out.emit(screen) {
+            return;
         }
     }
 }
@@ -310,10 +380,15 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                 run_herdr_app(&args)
             });
             match result {
-                Ok(_) => out.emit(HerdrEvent::Done {
-                    address: None,
-                    label: format!("Agent launched in {repo_name}"),
-                }),
+                Ok(reply) => {
+                    if let Some(address) = herdr_app::launched_terminal(&reply) {
+                        out.emit(HerdrEvent::Launched { address });
+                    }
+                    out.emit(HerdrEvent::Done {
+                        address: None,
+                        label: format!("Agent launched in {repo_name}"),
+                    })
+                }
                 Err(text) => out.emit(HerdrEvent::Error {
                     address: None,
                     text,

@@ -59,6 +59,21 @@ pub fn find_space(ls_output: &str, folder: &Path, name: &str) -> Option<String> 
         .and_then(|s| field(s, "id"))
 }
 
+/// The terminal address in a `tab.new`/`space.new` reply, wherever the reply nests it.
+pub fn launched_terminal(reply: &str) -> Option<String> {
+    fn find(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => map
+                .get("terminal")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| map.values().find_map(find)),
+            _ => None,
+        }
+    }
+    find(&serde_json::from_str(reply.trim()).ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +141,19 @@ mod tests {
         );
         assert_eq!(find_space(LS, Path::new("/nowhere"), "nope"), None);
         assert_eq!(find_space("not json", Path::new("/x"), "api"), None);
+    }
+
+    #[test]
+    fn launched_terminal_reads_the_reply() {
+        assert_eq!(
+            launched_terminal(r#"{"space":"s1","tab":"c2","terminal":"t9"}"#).as_deref(),
+            Some("t9")
+        );
+        assert_eq!(
+            launched_terminal(r#"{"ok":{"pending":true,"terminal":"t3"}}"#).as_deref(),
+            Some("t3")
+        );
+        assert_eq!(launched_terminal("done"), None);
+        assert_eq!(launched_terminal(r#"{"terminal":null}"#), None);
     }
 }
