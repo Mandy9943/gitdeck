@@ -10,6 +10,17 @@ use crate::ui::UiCommand;
 
 const WORKING_REFRESH: Duration = Duration::from_secs(2);
 
+/// Menus and dialogs (trust prompts, pickers) need keys, not pasted text.
+const KEY_BUTTONS: [(&str, &str); 7] = [
+    ("↑", "up"),
+    ("↓", "down"),
+    ("←", "left"),
+    ("→", "right"),
+    ("Enter", "enter"),
+    ("Esc", "esc"),
+    ("Tab", "tab"),
+];
+
 pub struct AgentTabState {
     pub address: String,
     pub screen: String,
@@ -97,6 +108,16 @@ pub fn show_agent_tab(
                         });
                     }
                     ui.label(RichText::new("ctrl+enter").small().color(theme::TEXT_MUTED));
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("keys").small().color(theme::TEXT_MUTED));
+                    for (label, key) in KEY_BUTTONS {
+                        if ui.add_enabled(can_type, egui::Button::new(label)).clicked() {
+                            commands.push(UiCommand::AgentKeys {
+                                address: address.clone(),
+                                keys: vec![key.to_owned()],
+                            });
+                        }
+                    }
                 });
                 ui.add_enabled(
                     can_type,

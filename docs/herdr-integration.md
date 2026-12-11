@@ -50,6 +50,7 @@ exige una **nueva generación de protocolo**. Por eso GitDeck:
 | `terminal.read` | pantalla en texto → `{text, complete, how, why}` | `terminal`, `lines` |
 | `terminal.send` | mandar un mensaje (pega + Enter); con el programa `blocked` falla con `kind: blocked` salvo `force` | `terminal`, `text` |
 | `terminal.interrupt` | botón Interrumpir | `terminal` |
+| `terminal.keys` | botones de teclas (↑ ↓ ← → Enter Esc Tab) para menús y diálogos | `terminal`, `keys` |
 | `terminal.label` | escribir `herdr.seen` | `terminal`, `labels` |
 
 Campos de `Terminal` que leemos: `address`, `name`, `title`, `cwd`,

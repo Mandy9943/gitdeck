@@ -35,6 +35,10 @@ pub enum HerdrRequest {
     Interrupt {
         address: String,
     },
+    Keys {
+        address: String,
+        keys: Vec<String>,
+    },
     MarkSeen {
         address: String,
         turn: u64,
@@ -246,6 +250,27 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                     text: error_text(&e),
                 }),
             };
+        }
+        HerdrRequest::Keys { address, keys } => {
+            match call("terminal.keys", json!({"terminal": address, "keys": keys})) {
+                Ok(_) => {
+                    // The program redraws right after the key; give it a moment before reading.
+                    thread::sleep(Duration::from_millis(300));
+                    handle_request(
+                        HerdrRequest::Read {
+                            address,
+                            lines: 200,
+                        },
+                        out,
+                    );
+                }
+                Err(e) => {
+                    out.emit(HerdrEvent::Error {
+                        address: Some(address),
+                        text: error_text(&e),
+                    });
+                }
+            }
         }
         HerdrRequest::MarkSeen { address, turn } => {
             let labels = json!({ gitdeck::herdr::model::SEEN_LABEL: turn.to_string() });

@@ -867,6 +867,9 @@ impl GitDeckApp {
                     });
                 }
                 UiCommand::AgentSendCancelled(address) => self.set_agent_sending(&address, false),
+                UiCommand::AgentKeys { address, keys } => {
+                    self.herdr.request(HerdrRequest::Keys { address, keys });
+                }
                 UiCommand::AgentInterrupt(address) => {
                     self.herdr.request(HerdrRequest::Interrupt { address });
                 }

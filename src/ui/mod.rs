@@ -44,6 +44,10 @@ pub enum UiCommand {
         force: bool,
     },
     AgentInterrupt(String),
+    AgentKeys {
+        address: String,
+        keys: Vec<String>,
+    },
     AgentSendCancelled(String),
     AgentFocusInHerdr(String),
     LaunchAgent {
