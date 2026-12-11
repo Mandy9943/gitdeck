@@ -14,6 +14,7 @@ use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path, w
 use crate::theme;
 use crate::ui::diff_view;
 use crate::ui::image_view::ImageTabState;
+use crate::ui::agent_highlight::split_input_box;
 use crate::ui::agent_view::{self, AgentTabState};
 use crate::ui::graph;
 use crate::ui::modals;
@@ -358,7 +359,9 @@ impl GitDeckApp {
                     why,
                 } => {
                     if let Some(agent) = self.agent_tab_mut(&address) {
-                        agent.screen = text;
+                        let split = split_input_box(&text);
+                        agent.screen = split.screen;
+                        agent.suggestion = split.suggestion;
                         agent.complete = complete;
                         agent.why = why;
                     }

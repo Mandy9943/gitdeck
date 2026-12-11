@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-use egui::text::{LayoutJob, TextFormat};
+use egui::Id;
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::{
     Align, Color32, FontId, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea,
     TextEdit, Ui,
@@ -30,6 +31,7 @@ pub struct AgentTabState {
     pub complete: bool,
     pub why: Option<String>,
     pub draft: String,
+    pub suggestion: Option<String>,
     pub sending: bool,
     pub last_read: Option<Instant>,
     pub seen_written: Option<u64>,
@@ -44,6 +46,7 @@ impl AgentTabState {
             complete: true,
             why: None,
             draft: String::new(),
+            suggestion: None,
             sending: false,
             last_read: None,
             seen_written: None,
@@ -127,12 +130,19 @@ pub fn show_agent_tab(
                         }
                     }
                 });
+                let draft_id = ui.make_persistent_id(("agent_draft", address.as_str()));
+                accept_suggestion_on_tab(ui, draft_id, agent);
+                let hint = match &agent.suggestion {
+                    Some(s) => format!("{s}   ⇥ tab"),
+                    None => "Message the agent…".to_owned(),
+                };
                 ui.add_enabled(
                     can_type,
                     TextEdit::multiline(&mut agent.draft)
+                        .id(draft_id)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Message the agent…"),
+                        .hint_text(hint),
                 );
                 if !agent.complete
                     && let Some(why) = &agent.why
@@ -154,6 +164,26 @@ pub fn show_agent_tab(
                 });
             });
         });
+}
+
+/// Like Claude Code's own box: Tab on an empty draft takes the suggested message.
+fn accept_suggestion_on_tab(ui: &mut Ui, draft_id: Id, agent: &mut AgentTabState) {
+    let Some(suggestion) = agent.suggestion.clone() else {
+        return;
+    };
+    let focused = ui.memory(|m| m.has_focus(draft_id));
+    if !focused
+        || !agent.draft.is_empty()
+        || !ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+    {
+        return;
+    }
+    agent.draft = suggestion;
+    if let Some(mut state) = TextEdit::load_state(ui.ctx(), draft_id) {
+        let end = CCursor::new(agent.draft.chars().count());
+        state.cursor.set_char_range(Some(CCursorRange::one(end)));
+        state.store(ui.ctx(), draft_id);
+    }
 }
 
 fn tone_format(tone: Tone, font: FontId) -> TextFormat {

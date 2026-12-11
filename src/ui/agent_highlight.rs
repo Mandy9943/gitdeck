@@ -138,6 +138,49 @@ fn inline_spans(text: &str, offset: usize, spans: &mut Vec<(Range<usize>, Tone)>
     }
 }
 
+pub struct InputSplit {
+    pub screen: String,
+    pub suggestion: Option<String>,
+}
+
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().count() >= 10 && line.chars().all(|c| c == '─')
+}
+
+/// Claude Code draws its input box last, between two rules: `❯ <text>`. With the box
+/// empty, that text is the suggested next message (drawn dimmed, which plain text
+/// cannot show). The box leaves the screen and its text becomes the suggestion.
+pub fn split_input_box(screen: &str) -> InputSplit {
+    let lines: Vec<&str> = screen.split_inclusive('\n').collect();
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
+    let untouched = || InputSplit {
+        screen: screen.to_owned(),
+        suggestion: None,
+    };
+    let [.., open, close] = rules[..] else {
+        return untouched();
+    };
+    let inside = &lines[open + 1..close];
+    let Some(prompt) = inside.first().and_then(|l| {
+        l.trim_start()
+            .strip_prefix('❯')
+            .or_else(|| l.trim_start().strip_prefix('>'))
+    }) else {
+        return untouched();
+    };
+    let text = std::iter::once(prompt)
+        .chain(inside[1..].iter().copied())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    InputSplit {
+        screen: lines[..open].concat() + &lines[close + 1..].concat(),
+        suggestion: (!text.is_empty()).then_some(text),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +257,36 @@ mod tests {
             pos = r.end;
         }
         assert_eq!(pos, text.len());
+    }
+
+    const RULE: &str = "──────────────────────────────";
+
+    #[test]
+    fn input_box_becomes_suggestion_and_leaves_screen() {
+        let screen = format!(
+            "● Done\n* Brewed for 10s\n\n{RULE}\n❯ corré todos los tests\n{RULE}\n  ⚠ Transcript saving is off\n"
+        );
+        let split = split_input_box(&screen);
+        assert_eq!(split.suggestion.as_deref(), Some("corré todos los tests"));
+        assert_eq!(
+            split.screen,
+            "● Done\n* Brewed for 10s\n\n  ⚠ Transcript saving is off\n"
+        );
+    }
+
+    #[test]
+    fn empty_input_box_has_no_suggestion() {
+        let screen = format!("hola\n{RULE}\n❯ \n{RULE}\n");
+        let split = split_input_box(&screen);
+        assert_eq!(split.suggestion, None);
+        assert_eq!(split.screen, "hola\n");
+    }
+
+    #[test]
+    fn screen_without_input_box_is_untouched() {
+        let screen = format!("a\n{RULE}\nb\n");
+        let split = split_input_box(&screen);
+        assert_eq!(split.suggestion, None);
+        assert_eq!(split.screen, screen);
     }
 }
