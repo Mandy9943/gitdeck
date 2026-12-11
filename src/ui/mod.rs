@@ -201,6 +201,8 @@ impl RepoUiState {
 pub enum TabMode {
     Diff,
     Edit,
+    /// Rendered Markdown (only offered for Markdown files).
+    Preview,
 }
 
 pub struct EditorRenderCache {
@@ -322,6 +324,9 @@ pub struct OpenTab {
     pub error: Option<String>,
     pub mode: TabMode,
     pub editor: Option<EditorBuffer>,
+    /// Newer side of a Markdown file as loaded; the preview prefers the edit buffer.
+    pub preview_text: Option<String>,
+    pub preview_cache: egui_commonmark::CommonMarkCache,
     pub current_hunk: usize,
     pub scroll_to_row: Option<usize>,
     pub search_open: bool,
@@ -362,6 +367,8 @@ impl OpenTab {
                 TabMode::Diff
             },
             editor: None,
+            preview_text: None,
+            preview_cache: egui_commonmark::CommonMarkCache::default(),
             current_hunk: 0,
             scroll_to_row: None,
             search_open: false,
@@ -369,6 +376,14 @@ impl OpenTab {
             search_matches: Vec::new(),
             search_idx: 0,
         }
+    }
+
+    /// What the Markdown preview shows: unsaved edits win over the loaded file.
+    pub fn markdown_source(&self) -> Option<&str> {
+        self.editor
+            .as_ref()
+            .map(|e| e.text.as_str())
+            .or(self.preview_text.as_deref())
     }
 
     pub fn is_dirty(&self) -> bool {

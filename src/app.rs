@@ -54,6 +54,8 @@ pub struct GitDeckApp {
 impl GitDeckApp {
     pub fn new(cc: &CreationContext<'_>, cli_workspace: Option<PathBuf>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
+        // Lets the Markdown preview show images referenced by local paths.
+        egui_extras::install_image_loaders(&cc.egui_ctx);
 
         let config = AppConfig::load();
         let worker = WorkerHandle::new(cc.egui_ctx.clone());
@@ -582,10 +584,16 @@ impl GitDeckApp {
                                     }
                                 } else if !tab.is_dirty() {
                                     tab.editor = None;
-                                    tab.mode = TabMode::Diff;
+                                    if tab.mode == TabMode::Edit {
+                                        tab.mode = TabMode::Diff;
+                                    }
                                 }
 
                                 tab.image = payload.image.map(|preview| ImageTabState::from(*preview));
+                                tab.preview_text = payload.preview_text;
+                                if tab.mode == TabMode::Preview && tab.markdown_source().is_none() {
+                                    tab.mode = TabMode::Diff;
+                                }
                                 tab.doc = Some(payload.doc);
                                 if tab.search_open && !tab.search_query.is_empty() {
                                     diff_view::recompute_search_matches(
@@ -1307,6 +1315,7 @@ impl GitDeckApp {
                     let mode = match active_tab.map(|tab| tab.mode) {
                         Some(TabMode::Edit) => "EDIT",
                         Some(TabMode::Diff) => "DIFF",
+                        Some(TabMode::Preview) => "PREVIEW",
                         None => "READY",
                     };
                     segment(
