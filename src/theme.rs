@@ -35,7 +35,7 @@ pub fn agent_state_color(state: AgentState) -> Color32 {
         AgentState::Working => STATUS_MODIFIED,
         AgentState::Done => STATUS_ADDED,
         AgentState::Idle => TEXT_MUTED,
-        AgentState::NoStatus => BORDER_STRONG,
+        AgentState::NoStatus => TEXT_MUTED,
     }
 }
 

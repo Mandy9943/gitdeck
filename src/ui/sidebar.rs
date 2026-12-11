@@ -292,7 +292,7 @@ fn show_repo_card_header(
 fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
     let reporting: Vec<AgentState> = agents
         .iter()
-        .filter(|t| t.reported)
+        .filter(|t| t.is_agent())
         .map(Terminal::agent_state)
         .collect();
     let Some(worst) = reporting.iter().copied().max_by_key(|s| s.severity()) else {
@@ -319,7 +319,7 @@ fn show_repo_card_agents(ui: &mut Ui, agents: &[Terminal], commands: &mut Vec<Ui
     ui.label(section_label("AGENTS"));
     for agent in agents {
         let state = agent.agent_state();
-        let dimmed = !agent.reported;
+        let dimmed = !agent.is_agent();
         let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
         let resp = ui
             .horizontal(|ui| {

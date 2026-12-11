@@ -47,6 +47,8 @@ pub struct Terminal {
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub foreground: Option<Foreground>,
+    #[serde(default)]
+    pub argv: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,20 @@ impl AgentState {
 }
 
 pub const SEEN_LABEL: &str = "herdr.seen";
+
+/// Coding agents that may not report OSC 7501 status (Claude Code does not); a terminal
+/// running one counts as an agent even without status.
+const KNOWN_AGENTS: [&str; 9] = [
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "aider",
+    "amp",
+    "goose",
+    "cursor-agent",
+    "pi",
+];
 
 fn non_empty(s: &Option<String>) -> Option<&str> {
     s.as_deref().filter(|s| !s.is_empty())
@@ -107,6 +123,22 @@ impl Terminal {
 
     pub fn seen_turn(&self) -> Option<u64> {
         self.labels.get(SEEN_LABEL)?.parse().ok()
+    }
+
+    pub fn is_agent(&self) -> bool {
+        let is_known = |program: &str| {
+            let name = Path::new(program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(program);
+            KNOWN_AGENTS.contains(&name)
+        };
+        self.reported
+            || self
+                .foreground
+                .as_ref()
+                .is_some_and(|fg| is_known(&fg.name))
+            || self.argv.first().is_some_and(|p| is_known(p))
     }
 
     pub fn is_local_live(&self) -> bool {
@@ -301,7 +333,7 @@ pub fn agents_by_repo(
     for list in grouped.values_mut() {
         list.sort_by_key(|t| {
             (
-                !t.reported,
+                !t.is_agent(),
                 Reverse(t.agent_state().severity()),
                 t.address.clone(),
             )
@@ -558,5 +590,17 @@ mod tests {
         assert_eq!(addrs("/w/a"), vec!["t3", "t2", "t1"]);
         assert_eq!(addrs("/w/b"), vec!["t4"]);
         assert_eq!(grouped.len(), 2);
+    }
+
+    #[test]
+    fn is_agent_by_status_or_known_program() {
+        assert!(term(json!({"reported": true})).is_agent());
+        let fg = |name: &str| json!({"foreground": {"pid": 1, "name": name, "cwd": "/w"}});
+        assert!(term(fg("claude")).is_agent());
+        assert!(term(fg("codex")).is_agent());
+        assert!(!term(fg("bash")).is_agent());
+        assert!(term(json!({"argv": ["/usr/local/bin/claude", "--resume"]})).is_agent());
+        assert!(!term(json!({"argv": ["bash"]})).is_agent());
+        assert!(!term(json!({})).is_agent());
     }
 }

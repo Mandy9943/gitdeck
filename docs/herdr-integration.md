@@ -71,6 +71,12 @@ Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Event
 - Convención `herdr.seen=<turn>` (`herdr-app/docs/labels.md`): "terminado" si
   `turn > herdr.seen`; escribirlo solo para subirlo, una vez por turno, cuando el
   agente está realmente a la vista. GitDeck no escribe ningún otro label.
+- **Claude Code no reporta OSC 7501** (verificado el 2026-12-11: `status` null,
+  `turn 0`). GitDeck cuenta como agente a toda terminal que reporta estado o cuyo
+  programa (`foreground.name` o `argv[0]`) es un agente conocido (`KNOWN_AGENTS` en
+  `src/herdr/model.rs`), y relee cada 2 s la pantalla de los que no reportan mientras
+  su pestaña está activa. Si Herdr suma una integración de estado para Claude,
+  esto sigue funcionando y pasa a mostrar working/done.
 
 ## Acciones de ventana (herdr-app)
 

@@ -1404,7 +1404,7 @@ impl GitDeckApp {
                 let agents: Vec<AgentState> = self
                     .herdr_terminals
                     .iter()
-                    .filter(|t| t.reported)
+                    .filter(|t| t.is_agent())
                     .map(Terminal::agent_state)
                     .collect();
                 let needs_you = agents.iter().filter(|s| **s == AgentState::NeedsYou).count();
