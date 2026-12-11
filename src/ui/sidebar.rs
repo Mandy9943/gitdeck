@@ -586,7 +586,7 @@ fn show_tree_file_row(
                         path: path.to_owned(),
                     },
                     force_large: false,
-                    start_in_edit: true,
+                    start_in_edit: !gitdeck::media::is_markdown_path(path),
                 },
                 TreeRoot::Workspace(_) => UiCommand::OpenWorkspaceFile {
                     path: path.to_owned(),

@@ -384,7 +384,7 @@ impl GitDeckApp {
 
     /// Opens a file picked in the workspace tree: through its repository when it lives
     /// in one (so diff, stage and discard work), as a plain file otherwise.
-    fn open_workspace_file(&mut self, path: String) {
+    fn open_workspace_file(&mut self, path: String, start_in_edit: bool) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -413,7 +413,7 @@ impl GitDeckApp {
                 (workspace, name, DiffSource::LooseFile { path })
             }
         };
-        self.open_or_focus_tab(root, name, source, false, true);
+        self.open_or_focus_tab(root, name, source, false, start_in_edit);
     }
 
     fn create_file(&mut self, tree: TreeRoot, path: String) {
@@ -448,7 +448,8 @@ impl GitDeckApp {
                             let repo_root = repo.entry.root.clone();
                             self.refresh_repo_status(&repo_root);
                         }
-                        self.open_workspace_file(path);
+                        // A brand-new file is opened to be written, Markdown or not.
+                        self.open_workspace_file(path, true);
                     }
                 }
             }
@@ -1040,7 +1041,8 @@ impl GitDeckApp {
                     self.create_file(tree, path);
                 }
                 UiCommand::OpenWorkspaceFile { path } => {
-                    self.open_workspace_file(path);
+                    let start_in_edit = !gitdeck::media::is_markdown_path(&path);
+                    self.open_workspace_file(path, start_in_edit);
                 }
             }
         }
