@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod desktop;
+mod herdr_service;
 mod highlight;
 mod theme;
 mod ui;

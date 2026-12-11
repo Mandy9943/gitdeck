@@ -1,0 +1,24 @@
+{
+  "spaces": [
+    {
+      "id": "s1",
+      "name": "gitdeck",
+      "folder": "/home/u/projects/gitdeck",
+      "machine": null,
+      "active": true,
+      "tabs": [
+        {"id": "c1", "name": "1", "active": true, "settled": false,
+         "terminals": [{"terminal": "t1", "pane": "p1", "status": "working", "app": "claude", "name": null, "sub_agents": []}]}
+      ]
+    },
+    {
+      "id": "s2",
+      "name": "api",
+      "folder": "/home/u/projects/other",
+      "machine": null,
+      "active": false,
+      "tabs": []
+    }
+  ],
+  "recent": []
+}
