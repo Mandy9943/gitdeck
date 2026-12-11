@@ -253,6 +253,11 @@ pub enum DiffSource {
     WorkingFile {
         path: String,
     },
+    /// A file of the opened folder that belongs to no repository. `path` is relative
+    /// to the workspace root, which the tab uses as its root; git is never consulted.
+    LooseFile {
+        path: String,
+    },
 }
 
 impl DiffSource {
@@ -262,16 +267,18 @@ impl DiffSource {
             | Self::Staged { path, .. }
             | Self::Untracked { path }
             | Self::CommitFile { path, .. }
-            | Self::WorkingFile { path } => path,
+            | Self::WorkingFile { path }
+            | Self::LooseFile { path } => path,
         }
     }
 
     /// Path of the file on disk when the tab's right side is the working copy.
     pub fn working_path(&self) -> Option<&str> {
         match self {
-            Self::Unstaged { path } | Self::Untracked { path } | Self::WorkingFile { path } => {
-                Some(path)
-            }
+            Self::Unstaged { path }
+            | Self::Untracked { path }
+            | Self::WorkingFile { path }
+            | Self::LooseFile { path } => Some(path),
             Self::Staged { .. } | Self::CommitFile { .. } => None,
         }
     }

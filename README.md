@@ -10,6 +10,7 @@ Ultra-lightweight native Rust desktop application (`eframe` / `egui` + `glow`) f
 - **Commit History Graph**: Topological commit graph with colored branch swimlanes, merge curves, branch/tag pills, `All` branches toggle, search filter, pagination (`+200`), and expandable commit file lists.
 - **Side-by-Side & Inline Diff Viewer**: Virtualized rendering, syntax highlighting (`two-face` / `syntect`), intra-line word highlights (`similar`), diagonal-hatched empty spacers, hunk jumping, and `Ctrl+F` search. Guards against binary files and >2 MB files (`Load anyway` option).
 - **Quick File Editor**: Switch working-tree files seamlessly between `Diff` and `Edit` modes with line numbers, cached syntax highlighting, `Ctrl+S` save, and automatic status/diff refresh.
+- **Workspace Explorer (opt-in)**: The folder button next to `REPOSITORIES` shows a `WORKSPACE` tree of the whole opened folder, including files and folders that belong to no repository (repository folders are tagged `repo`). A file inside a repository opens through that repository (diff, stage, discard); any other file opens as a plain editable file.
 - **File Tree (opt-in)**: A folder button on each repository card reveals a lazy-loaded `FILES` tree of the whole working tree, including git-ignored files such as `.env`. Click any file to edit it, or create a new one from `new file` / a folder's context menu. Hidden by default.
 - **Smart Live Refresh**: Debounced `notify` filesystem watcher (capped and skipping heavy artifact folders) + automatic refresh when regaining window focus.
 

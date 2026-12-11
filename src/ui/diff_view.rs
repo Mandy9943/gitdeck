@@ -452,7 +452,9 @@ fn show_tab_subheader(
                                 });
                             }
                         }
-                        DiffSource::CommitFile { .. } | DiffSource::WorkingFile { .. } => {}
+                        DiffSource::CommitFile { .. }
+                        | DiffSource::WorkingFile { .. }
+                        | DiffSource::LooseFile { .. } => {}
                     }
 
                     // Mode toggle: Split | Inline | Edit
