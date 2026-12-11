@@ -33,6 +33,12 @@ pub enum HerdrRequest {
     FocusInHerdr {
         address: String,
     },
+    OpenShell {
+        folder: PathBuf,
+    },
+    Kill {
+        address: String,
+    },
     LaunchAgent {
         repo_name: String,
         folder: PathBuf,
@@ -186,6 +192,33 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                 "terminal.label",
                 json!({"terminal": address, "labels": labels}),
             ) {
+                out.emit(HerdrEvent::Error {
+                    text: error_text(&e),
+                });
+            }
+        }
+        HerdrRequest::OpenShell { folder } => {
+            let params = gitdeck::herdr::model::shell_run_params(&folder);
+            match call("terminal.run", params) {
+                Ok(reply) => match reply["address"].as_str() {
+                    Some(address) => out.emit(HerdrEvent::Launched {
+                        address: address.to_owned(),
+                    }),
+                    None => out.emit(HerdrEvent::Error {
+                        text: "Herdr did not say which terminal it opened".to_owned(),
+                    }),
+                },
+                Err(e) => out.emit(HerdrEvent::Error {
+                    text: error_text(&e),
+                }),
+            };
+        }
+        HerdrRequest::Kill { address } => {
+            let result = call("terminal.kill", json!({"terminal": address}));
+            // Already ended and removed (`rm`): what Kill wanted has happened.
+            if let Err(e) = result
+                && e.kind() != Some("not_found")
+            {
                 out.emit(HerdrEvent::Error {
                     text: error_text(&e),
                 });

@@ -42,6 +42,9 @@ pub enum UiCommand {
     AgentInterrupt(String),
     ToggleHistory,
     AgentFocusInHerdr(String),
+    /// A shell in this folder, in a new tab.
+    NewTerminal(PathBuf),
+    KillTerminal(String),
     LaunchAgent {
         folder: PathBuf,
         argv: Vec<String>,

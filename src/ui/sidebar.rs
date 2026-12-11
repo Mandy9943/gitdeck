@@ -258,6 +258,7 @@ fn show_repo_card_header(
             {
                 commands.push(UiCommand::OpenNewAgentModal(repo_root.clone()));
             }
+            terminal_button(ui, &repo_root, commands);
             show_agent_badge(ui, agents);
 
             if changes > 0 && repo.entry.enabled {
@@ -490,6 +491,7 @@ fn show_workspace_card(
                     {
                         commands.push(UiCommand::OpenNewAgentModal(workspace.to_path_buf()));
                     }
+                    terminal_button(ui, workspace, commands);
                 });
             });
             if !workspace_agents.is_empty() {
@@ -498,10 +500,30 @@ fn show_workspace_card(
         });
 }
 
-fn show_repo_card_agents(ui: &mut Ui, agents: &[Terminal], commands: &mut Vec<UiCommand>) {
-    ui.add_space(2.0);
-    ui.label(section_label("AGENTS"));
-    for agent in agents {
+fn terminal_button(ui: &mut Ui, folder: &Path, commands: &mut Vec<UiCommand>) {
+    let tooltip = "New terminal here (ctrl+shift+t)";
+    if icons::glyph_button(ui, Glyph::Terminal, vec2(18.0, 18.0), theme::TEXT_MUTED, tooltip)
+        .clicked()
+    {
+        commands.push(UiCommand::NewTerminal(folder.to_path_buf()));
+    }
+}
+
+/// Agents first, then the other terminals (shells, dev servers) under their own heading.
+fn show_repo_card_agents(ui: &mut Ui, terminals: &[Terminal], commands: &mut Vec<UiCommand>) {
+    let (agents, others): (Vec<&Terminal>, Vec<&Terminal>) =
+        terminals.iter().partition(|t| t.is_agent());
+    for (heading, list) in [("AGENTS", agents), ("TERMINALS", others)] {
+        if !list.is_empty() {
+            ui.add_space(2.0);
+            ui.label(section_label(heading));
+            show_terminal_rows(ui, &list, commands);
+        }
+    }
+}
+
+fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<UiCommand>) {
+    for agent in terminals {
         let state = agent.agent_state();
         let dimmed = !agent.is_agent();
         let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };

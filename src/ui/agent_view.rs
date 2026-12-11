@@ -78,8 +78,17 @@ fn show_agent_header(
             }
             (false, None) => {}
         }
+        let is_shell = terminal.is_some_and(Terminal::is_gitdeck_shell);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Open in Herdr").clicked() {
+            if is_shell {
+                if ui
+                    .add_enabled(!agent.finished, egui::Button::new("Kill"))
+                    .on_hover_text("End this terminal and what runs in it")
+                    .clicked()
+                {
+                    commands.push(UiCommand::KillTerminal(address.clone()));
+                }
+            } else if ui.button("Open in Herdr").clicked() {
                 commands.push(UiCommand::AgentFocusInHerdr(address.clone()));
             }
             if ui
@@ -97,7 +106,9 @@ fn show_agent_header(
     if let Some(fg) = &t.foreground {
         facts.push(fg.name.clone());
     }
-    facts.push(format!("turn {}", t.turn));
+    if !t.is_gitdeck_shell() {
+        facts.push(format!("turn {}", t.turn));
+    }
     facts.push(t.address.clone());
     ui.label(
         RichText::new(facts.join(" · "))

@@ -80,6 +80,21 @@ impl AgentState {
 }
 
 pub const SEEN_LABEL: &str = "herdr.seen";
+/// Marks the terminals GitDeck opened as plain shells (dev servers, commands).
+pub const SHELL_LABEL: &str = "gitdeck.shell";
+
+/// `terminal.run` params for a shell in `folder`. With no parent it keeps running
+/// after GitDeck closes (a dev server survives a restart and shows up again under
+/// TERMINALS); `rm` lets `exit` or Kill remove it.
+pub fn shell_run_params(folder: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "argv": [],
+        "cwd": folder.display().to_string(),
+        "no_parent": true,
+        "rm": true,
+        "labels": { SHELL_LABEL: "1" },
+    })
+}
 
 /// Coding agents that may not report OSC 7501 status (Claude Code does not); a terminal
 /// running one counts as an agent even without status.
@@ -130,6 +145,10 @@ impl Terminal {
 
     pub fn seen_turn(&self) -> Option<u64> {
         self.labels.get(SEEN_LABEL)?.parse().ok()
+    }
+
+    pub fn is_gitdeck_shell(&self) -> bool {
+        self.labels.contains_key(SHELL_LABEL)
     }
 
     pub fn is_agent(&self) -> bool {
@@ -408,6 +427,22 @@ mod tests {
         let t = term(json!({"foreground": {"pid": 9, "name": "claude", "cwd": "/w/app/sub"}}));
         assert_eq!(t.work_dir(), "/w/app/sub");
         assert_eq!(term(json!({})).work_dir(), "/w/app");
+    }
+
+    #[test]
+    fn a_gitdeck_shell_starts_in_its_folder_and_cleans_up_after_exit() {
+        let params = shell_run_params(Path::new("/w/api"));
+        assert_eq!(params["cwd"], "/w/api");
+        assert_eq!(
+            params["argv"],
+            json!([]),
+            "empty argv is the machine's own shell"
+        );
+        assert_eq!(params["rm"], true);
+        assert_eq!(params["no_parent"], true);
+        let shell = term(json!({ "labels": params["labels"].clone() }));
+        assert!(shell.is_gitdeck_shell());
+        assert!(!term(json!({})).is_gitdeck_shell());
     }
 
     #[test]

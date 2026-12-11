@@ -907,6 +907,12 @@ impl GitDeckApp {
                 UiCommand::AgentInterrupt(address) => {
                     self.herdr.request(HerdrRequest::Interrupt { address });
                 }
+                UiCommand::NewTerminal(folder) => {
+                    self.herdr.request(HerdrRequest::OpenShell { folder });
+                }
+                UiCommand::KillTerminal(address) => {
+                    self.herdr.request(HerdrRequest::Kill { address });
+                }
                 UiCommand::AgentFocusInHerdr(address) => {
                     self.herdr.request(HerdrRequest::FocusInHerdr { address });
                 }
@@ -1403,6 +1409,19 @@ impl GitDeckApp {
         });
         if ctrl_h {
             commands.push(UiCommand::ToggleHistory);
+        }
+        // Ctrl+Shift+T rather than Ctrl+`: the backtick is a dead key on Spanish layouts.
+        // key_pressed counts auto-repeat; holding the keys must open one shell, not many.
+        let new_terminal = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: Key::T, pressed: true, repeat: false, modifiers, .. }
+                    if modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT))
+            })
+        });
+        if new_terminal
+            && let Some(folder) = self.active_repo_root.clone().or_else(|| self.workspace.clone())
+        {
+            commands.push(UiCommand::NewTerminal(folder));
         }
         let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
             // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.

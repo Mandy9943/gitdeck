@@ -48,6 +48,8 @@ exige una **nueva generación de protocolo**. Por eso GitDeck:
 | `events.subscribe` | snapshot + cambios en vivo | (ninguno: todas las terminales) |
 | `terminal.list` | snapshot puntual si hace falta | — |
 | `terminal.interrupt` | botón Interrumpir | `terminal` |
+| `terminal.run` | consola integrada: shell nuevo en la carpeta del repo o del workspace (botón `>_`, ctrl+shift+t). Sin padre, con `rm` para que `exit` lo borre, y el label `gitdeck.shell=1` que lo distingue (botón Kill en vez de Open in Herdr) | `argv: []` (shell propio de la máquina), `cwd`, `no_parent`, `rm`, `labels` |
+| `terminal.kill` | botón Kill de una consola; con `rm` hc la borra al terminar | `terminal` |
 | `terminal.attach` (viewer) | pestaña de agente = terminal real. Conexión aparte en modo framed (`hello {framed:true}`); los bytes crudos van a un emulador vt100 y las teclas vuelven como DATA en el mismo canal, más RESIZE, FOCUS y CREDIT | `terminal`, `cols`, `rows`, `history` |
 | `terminal.attach` (observer) | lee en segundo plano la pantalla de los agentes que no reportan estado, para inferir working/needs you/done | `observe: true`, `resize_notifications: true`, `history: 0` |
 | `terminal.label` | escribir `herdr.seen` | `terminal`, `labels` |
