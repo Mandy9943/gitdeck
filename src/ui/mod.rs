@@ -348,6 +348,15 @@ impl OpenTab {
             .and_then(|s| s.to_str())
             .unwrap_or(source.file_path())
             .to_owned();
+        // Markdown opens rendered unless editing was asked for explicitly; a file
+        // that turns out not to be previewable falls back to Diff once loaded.
+        let mode = if start_in_edit {
+            TabMode::Edit
+        } else if gitdeck::media::is_markdown_path(source.file_path()) {
+            TabMode::Preview
+        } else {
+            TabMode::Diff
+        };
         Self {
             id,
             repo_root,
@@ -361,11 +370,7 @@ impl OpenTab {
             right_highlighted: Vec::new(),
             loading: true,
             error: None,
-            mode: if start_in_edit {
-                TabMode::Edit
-            } else {
-                TabMode::Diff
-            },
+            mode,
             editor: None,
             preview_text: None,
             preview_cache: egui_commonmark::CommonMarkCache::default(),
@@ -380,6 +385,9 @@ impl OpenTab {
 
     /// What the Markdown preview shows: unsaved edits win over the loaded file.
     pub fn markdown_source(&self) -> Option<&str> {
+        if !gitdeck::media::is_markdown_path(self.source.file_path()) {
+            return None;
+        }
         self.editor
             .as_ref()
             .map(|e| e.text.as_str())
