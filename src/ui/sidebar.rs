@@ -14,7 +14,8 @@ use crate::git::{ChangeKind, DiffSource, FileChange};
 use crate::theme;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::{
-    DirListing, FileTreeState, RepoUiState, UiCommand, file_location_menu, section_label,
+    DirListing, FileTreeState, RepoUiState, UiCommand, clickable_row, file_location_menu,
+    section_label,
 };
 use crate::worker::GitActionKind;
 
@@ -433,31 +434,27 @@ fn show_agent_overview_row(
     commands: &mut Vec<UiCommand>,
 ) {
     let state = agent.agent_state();
-    let resp = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-            ui.painter()
-                .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
-            ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
-            let program = agent.foreground.as_ref().map_or("", |fg| fg.name.as_str());
+    let resp = clickable_row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
+        ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
+        let program = agent.foreground.as_ref().map_or("", |fg| fg.name.as_str());
+        ui.label(
+            RichText::new(format!("{} {program}", agent.display_name()))
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                RichText::new(format!("{} {program}", agent.display_name()))
+                RichText::new(theme::agent_state_label(state))
                     .size(11.0)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::agent_state_color(state)),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(theme::agent_state_label(state))
-                        .size(11.0)
-                        .color(theme::agent_state_color(state)),
-                );
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(agent.work_dir());
+        });
+    })
+    .on_hover_text(agent.work_dir());
     if resp.clicked() {
         commands.push(UiCommand::OpenAgent {
             address: agent.address.clone(),
@@ -564,24 +561,20 @@ fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<U
         let state = agent.agent_state();
         let dimmed = !agent.is_agent();
         let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
-        let resp = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                ui.painter()
-                    .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
-                ui.add(
-                    Label::new(RichText::new(agent.display_name()).size(12.0).color(name_color))
-                        .truncate(),
-                );
-                if let Some(fg) = &agent.foreground {
-                    ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
-                }
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("{} · {}", agent.address, theme::agent_state_label(state)));
+        let resp = clickable_row(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+            ui.painter()
+                .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
+            ui.add(
+                Label::new(RichText::new(agent.display_name()).size(12.0).color(name_color))
+                    .truncate(),
+            );
+            if let Some(fg) = &agent.foreground {
+                ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
+            }
+        })
+        .on_hover_text(format!("{} · {}", agent.address, theme::agent_state_label(state)));
         if state == AgentState::NeedsYou
             && let Some(status) = &agent.status
         {

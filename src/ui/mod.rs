@@ -33,6 +33,20 @@ pub fn section_label(text: impl Into<String>) -> RichText {
     RichText::new(text).size(10.5).strong().color(theme::TEXT_MUTED)
 }
 
+/// A row of labels that opens or acts on something: clicks and right-clicks
+/// anywhere on it, not only on its icon.
+pub fn clickable_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::Response {
+    ui.horizontal(|ui| {
+        // Selectable labels take the click for text selection, leaving the row only
+        // the gaps between them.
+        ui.style_mut().interaction.selectable_labels = false;
+        add_contents(ui);
+    })
+    .response
+    .interact(egui::Sense::click())
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     PickFolder,
@@ -540,4 +554,44 @@ pub struct Toast {
     pub details: Option<String>,
     pub is_error: bool,
     pub expires_at: Instant,
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, Response, vec2};
+
+    fn frame(ctx: &egui::Context, events: Vec<Event>, row: &mut Option<Response>, text: &mut Rect) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let resp = clickable_row(ui, |ui| {
+                ui.label("o");
+                *text = ui.label("nst-coreaulas t17 claude").rect;
+            });
+            *row = Some(resp);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_click_on_the_row_text_reaches_the_row() {
+        let ctx = egui::Context::default();
+        let (mut row, mut text) = (None, Rect::NOTHING);
+        frame(&ctx, vec![], &mut row, &mut text);
+        let at = text.center();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, vec![Event::PointerMoved(at)], &mut row, &mut text);
+        frame(&ctx, vec![press(true)], &mut row, &mut text);
+        frame(&ctx, vec![press(false)], &mut row, &mut text);
+        assert!(row.expect("row drawn").clicked(), "clicking the name must open it");
+    }
 }

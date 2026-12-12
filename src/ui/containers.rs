@@ -1,11 +1,11 @@
 //! The Containers view of the sidebar: docker containers grouped by compose
 //! project, with VS Code's basic actions in a right-click menu.
 
-use egui::{CollapsingHeader, CursorIcon, Label, RichText, ScrollArea, Sense, Ui, pos2, vec2};
+use egui::{CollapsingHeader, Label, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 use gitdeck::docker::{Action, Container, Group, Image, Target, host_ports};
 
 use crate::theme;
-use crate::ui::{UiCommand, section_label};
+use crate::ui::{UiCommand, clickable_row, section_label};
 
 #[derive(Default)]
 pub struct DockerView {
@@ -81,27 +81,23 @@ pub fn show_containers(ui: &mut Ui, view: &DockerView, commands: &mut Vec<UiComm
 
 fn show_image(ui: &mut Ui, image: &Image, commands: &mut Vec<UiCommand>) {
     let reference = image.reference();
-    let resp = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add(
-                Label::new(
-                    RichText::new(&reference)
-                        .size(12.0)
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .truncate(),
-            );
-            ui.label(
-                RichText::new(format!("{} · {}", image.size, image.created))
-                    .size(11.0)
-                    .color(theme::TEXT_MUTED),
-            );
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::ContextMenu)
-        .on_hover_text(&image.id);
+    let resp = clickable_row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(
+            Label::new(
+                RichText::new(&reference)
+                    .size(12.0)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .truncate(),
+        );
+        ui.label(
+            RichText::new(format!("{} · {}", image.size, image.created))
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+    })
+    .on_hover_text(&image.id);
     resp.context_menu(|ui| {
         if ui.button("Remove…").clicked() {
             commands.push(UiCommand::ConfirmDocker(
@@ -136,33 +132,30 @@ fn show_group(ui: &mut Ui, group: &Group, commands: &mut Vec<UiCommand>) {
 }
 
 fn show_container(ui: &mut Ui, c: &Container, commands: &mut Vec<UiCommand>) {
-    let resp = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            paint_state(ui, c.is_running());
-            ui.label(
-                RichText::new(&c.image)
-                    .size(12.0)
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.add(
-                Label::new(
-                    RichText::new(format!("{} - {}", c.name, c.status))
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                )
-                .truncate(),
-            );
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::ContextMenu);
+    let resp = clickable_row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        paint_state(ui, c.is_running());
+        ui.label(
+            RichText::new(&c.image)
+                .size(12.0)
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.add(
+            Label::new(
+                RichText::new(format!("{} - {}", c.name, c.status))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            )
+            .truncate(),
+        );
+    });
     let mut hover = format!("{}\n{}", c.name, c.status);
     if !c.ports.is_empty() {
         hover.push_str(&format!("\n{}", c.ports));
     }
+    hover.push_str("\nClick: logs · right-click: more");
     let resp = resp.on_hover_text(hover);
-    if resp.double_clicked() && c.is_running() {
+    if resp.clicked() {
         commands.push(UiCommand::DockerLogs(Target::Container(c.name.clone())));
     }
     resp.context_menu(|ui| container_menu(ui, c, commands));
