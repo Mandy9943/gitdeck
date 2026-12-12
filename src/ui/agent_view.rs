@@ -92,6 +92,12 @@ fn show_agent_header(
             if kill.clicked() {
                 commands.push(UiCommand::ConfirmKill(address.clone()));
             }
+            let attach = ui
+                .add_enabled(!agent.finished, egui::Button::new("Attach images"))
+                .on_hover_text("Choose images; their paths are pasted for the agent");
+            if attach.clicked() {
+                commands.push(UiCommand::AttachImages(address.clone()));
+            }
             if !is_shell && ui.button("Open in Herdr").clicked() {
                 commands.push(UiCommand::AgentFocusInHerdr(address.clone()));
             }

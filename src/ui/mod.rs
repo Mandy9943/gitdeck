@@ -8,6 +8,7 @@ pub mod icons;
 pub mod image_view;
 pub mod modals;
 pub mod sidebar;
+pub mod term_text;
 pub mod toolbar;
 
 use std::collections::{HashMap, HashSet};
@@ -55,6 +56,8 @@ pub enum UiCommand {
     },
     OpenNewAgentModal(PathBuf),
     AgentInterrupt(String),
+    /// Pick image files and paste their paths into this agent.
+    AttachImages(String),
     ToggleHistory,
     AgentFocusInHerdr(String),
     /// A shell in this folder, in a new tab.

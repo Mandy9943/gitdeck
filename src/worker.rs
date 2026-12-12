@@ -130,6 +130,10 @@ pub enum WorkerRequest {
     PickFolder {
         initial_dir: Option<PathBuf>,
     },
+    /// For the agent terminal at `address`.
+    PickImages {
+        address: String,
+    },
     OpenFile {
         repo_root: PathBuf,
         path: String,
@@ -187,6 +191,10 @@ pub enum WorkerEvent {
         refresh_log: bool,
     },
     FolderPicked(Option<PathBuf>),
+    ImagesPicked {
+        address: String,
+        paths: Vec<PathBuf>,
+    },
     OpenFileFinished(Result<(), String>),
     RepoFsChanged(PathBuf),
     DirListed {
@@ -243,21 +251,14 @@ impl WorkerHandle {
     }
 
     pub fn send(&self, req: WorkerRequest) {
-        if let WorkerRequest::PickFolder { initial_dir } = req {
-            let tx = self.evt_tx.clone();
-            let ctx = self.ctx.clone();
-            let _ = thread::Builder::new()
-                .name("gitdeck-picker".to_owned())
-                .spawn(move || {
-                    let picked = pick_folder_dialog(initial_dir.as_deref());
-                    let _ = tx.send(WorkerEvent::FolderPicked(picked));
-                    ctx.request_repaint();
-                });
-            return;
-        }
-        // Opening can block for seconds (D-Bus activation, xdg-open), so it gets its
-        // own thread instead of holding a git worker.
-        if matches!(req, WorkerRequest::OpenFile { .. }) {
+        // Dialogs wait on the user and opening can block for seconds (D-Bus
+        // activation, xdg-open), so each gets its own thread instead of a git worker.
+        if matches!(
+            req,
+            WorkerRequest::PickFolder { .. }
+                | WorkerRequest::PickImages { .. }
+                | WorkerRequest::OpenFile { .. }
+        ) {
             let tx = self.evt_tx.clone();
             let ctx = self.ctx.clone();
             let _ = thread::Builder::new()
@@ -419,6 +420,10 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
         WorkerRequest::PickFolder { initial_dir } => {
             WorkerEvent::FolderPicked(pick_folder_dialog(initial_dir.as_deref()))
         }
+        WorkerRequest::PickImages { address } => WorkerEvent::ImagesPicked {
+            address,
+            paths: pick_images_dialog(),
+        },
         WorkerRequest::OpenFile {
             repo_root,
             path,
@@ -460,40 +465,62 @@ fn pick_folder_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
         .arg("--file-selection")
         .arg("--directory")
         .arg("--title=Select Workspace or Repository Folder");
-    if let Some(dir) = initial_dir
-        && dir.is_dir()
-    {
+    zenity_start_in(&mut zenity, initial_dir.filter(|dir| dir.is_dir()));
+    let picked = run_dialog(&mut zenity).unwrap_or_else(|| {
+        let start = initial_dir
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".to_owned());
+        let mut kdialog = Command::new("kdialog");
+        kdialog.arg("--getexistingdirectory").arg(start);
+        run_dialog(&mut kdialog).flatten()
+    });
+    picked.map(PathBuf::from)
+}
+
+/// Starts in the pictures folder, where screenshots usually land.
+fn pick_images_dialog() -> Vec<PathBuf> {
+    let start = dirs::picture_dir().or_else(dirs::home_dir);
+    let mut zenity = Command::new("zenity");
+    zenity
+        .arg("--file-selection")
+        .arg("--multiple")
+        .arg("--separator=\n")
+        .arg("--title=Attach Images")
+        .arg("--file-filter=Images | *.png *.jpg *.jpeg *.gif *.webp *.PNG *.JPG *.JPEG")
+        .arg("--file-filter=All files | *");
+    zenity_start_in(&mut zenity, start.as_deref());
+    let picked = run_dialog(&mut zenity).unwrap_or_else(|| {
+        let mut kdialog = Command::new("kdialog");
+        kdialog
+            .arg("--getopenfilename")
+            .arg(start.unwrap_or_else(|| PathBuf::from(".")))
+            .arg("image/png image/jpeg image/gif image/webp")
+            .arg("--multiple")
+            .arg("--separate-output");
+        run_dialog(&mut kdialog).flatten()
+    });
+    picked
+        .map(|text| text.lines().map(PathBuf::from).collect())
+        .unwrap_or_default()
+}
+
+/// The trailing slash makes zenity open inside the folder instead of selecting it.
+fn zenity_start_in(zenity: &mut Command, dir: Option<&Path>) {
+    if let Some(dir) = dir {
         let mut arg = dir.as_os_str().to_os_string();
         arg.push("/");
         zenity.arg("--filename").arg(arg);
     }
+}
 
-    if let Ok(out) = zenity.output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !text.is_empty() {
-            return Some(PathBuf::from(text));
-        }
-    }
-
-    let start = initial_dir
-        .filter(|p| p.is_dir())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ".".to_owned());
-    if let Ok(out) = Command::new("kdialog")
-        .arg("--getexistingdirectory")
-        .arg(start)
-        .output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !text.is_empty() {
-            return Some(PathBuf::from(text));
-        }
-    }
-
-    None
+/// None when the dialog program could not run (try another); Some(None) when the
+/// user cancelled or picked nothing.
+fn run_dialog(dialog: &mut Command) -> Option<Option<String>> {
+    let out = dialog.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Some((out.status.success() && !text.is_empty()).then(|| text.to_owned()))
 }
 
 /// Smart filesystem watcher that monitors enabled repo trees fairly (round-robin BFS)

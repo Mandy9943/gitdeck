@@ -1,16 +1,19 @@
 //! The agent tab as a terminal: an `AttachSession` drawn cell by cell, with keys
 //! encoded the way xterm sends them.
 
+use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, Context, Event, EventFilter, FontId, Id, Key, Modifiers, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, Event, EventFilter, FontId, Id, Key, Modifiers, OpenUrl,
+    PointerButton, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use gitdeck::herdr::attach::{AttachSession, AttachState};
 use gitdeck::herdr::endpoint;
 
 use crate::theme;
+use crate::ui::term_text::{Cell, Selection, paths_text, url_at};
 
 /// xterm's modifier parameter: 1 + shift + 2·alt + 4·ctrl.
 fn modifier_param(mods: Modifiers) -> u8 {
@@ -96,6 +99,9 @@ const PAD: f32 = 6.0;
 const RETRY: Duration = Duration::from_secs(2);
 /// Remembered across frames so app shortcuts (ctrl+w, ctrl+r…) leave the terminal's keys alone.
 const FOCUS_FLAG: &str = "agent_terminal_focused";
+/// How long "Copied" stays in the corner after a copy.
+const COPIED_NOTE: Duration = Duration::from_millis(1500);
+const SELECTION_BG: Color32 = Color32::from_rgb(0x2E, 0x5A, 0x3C);
 
 pub struct TermState {
     session: Option<AttachSession>,
@@ -104,6 +110,9 @@ pub struct TermState {
     /// Lines scrolled back from the live screen; typing returns to 0.
     scroll: usize,
     scroll_rest: f32,
+    /// On the visible screen; scrolling or typing clears it.
+    selection: Option<Selection>,
+    copied_at: Option<Instant>,
 }
 
 impl TermState {
@@ -114,7 +123,20 @@ impl TermState {
             retry_at: None,
             scroll: 0,
             scroll_rest: 0.0,
+            selection: None,
+            copied_at: None,
         }
+    }
+
+    /// Sends `text` as if the user pasted it.
+    pub fn paste(&mut self, text: &str) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let bracketed = session.view().parser.screen().bracketed_paste();
+        session.input(&paste_bytes(text, bracketed));
+        self.scroll = 0;
+        self.selection = None;
     }
 }
 
@@ -133,14 +155,14 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         .fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
     let id = Id::unique(("agent_terminal", address));
     let rect = ui.available_rect_before_wrap();
-    let response = ui.interact(rect, id, Sense::click());
+    let response = ui.interact(rect, id, Sense::click_and_drag());
     ui.advance_cursor_after_rect(rect);
 
     let cols = ((rect.width() - 2.0 * PAD) / cell_w).floor().max(2.0) as u16;
     let rows = ((rect.height() - 2.0 * PAD) / cell_h).floor().max(1.0) as u16;
     keep_attached(ui.ctx(), term, address, (cols, rows));
 
-    if response.clicked() {
+    if response.clicked() || response.drag_started() {
         response.request_focus();
     }
     let focused = response.has_focus();
@@ -163,6 +185,7 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
     if response.hovered() {
         scroll_history(ui, term, cell_h);
     }
+    accept_dropped_files(ui, &response, term);
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::BG_EDITOR);
@@ -173,12 +196,23 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
     view.parser.screen_mut().set_scrollback(term.scroll);
     term.scroll = view.parser.screen().scrollback();
     let origin = rect.min + vec2(PAD, PAD);
+    let screen = view.parser.screen();
+    let grid = Grid {
+        origin,
+        cell: vec2(cell_w, cell_h),
+        size: screen.size(),
+    };
+    if select(ui, &response, &grid, screen, &mut term.selection) {
+        term.copied_at = Some(Instant::now());
+    }
+    follow_links(ui, &response, &grid, screen);
     paint_screen(
         &painter,
-        view.parser.screen(),
+        screen,
         origin,
         (cell_w, cell_h),
         &font,
+        term.selection,
     );
     let show_cursor = term.scroll == 0 && !view.parser.screen().hide_cursor();
     if show_cursor && view.state == AttachState::Live {
@@ -198,7 +232,13 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
             );
         }
     }
-    if let Some(note) = state_note(&view.state) {
+    let copied = term.copied_at.filter(|at| at.elapsed() < COPIED_NOTE);
+    if let Some(at) = copied {
+        ui.ctx()
+            .request_repaint_after(COPIED_NOTE.saturating_sub(at.elapsed()));
+    }
+    let note = state_note(&view.state).or_else(|| copied.map(|_| "Copied".to_owned()));
+    if let Some(note) = note {
         let pos = pos2(rect.right() - PAD, rect.bottom() - PAD);
         painter.text(
             pos,
@@ -233,6 +273,7 @@ fn keep_attached(ctx: &Context, term: &mut TermState, address: &str, size: (u16,
             if term.size != size {
                 session.resize(size.0, size.1);
                 term.size = size;
+                term.selection = None;
             }
         }
         None => {
@@ -259,6 +300,7 @@ fn keep_attached(ctx: &Context, term: &mut TermState, address: &str, size: (u16,
     }
 }
 
+/// Ctrl+C copies while there is a selection (and only then); Ctrl+Shift+C always does.
 fn forward_input(ui: &Ui, term: &mut TermState) {
     let Some(session) = &term.session else {
         return;
@@ -268,14 +310,23 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
         let screen = view.parser.screen();
         (screen.application_cursor(), screen.bracketed_paste())
     };
+    let has_selection = term.selection.is_some();
     let mut bytes = Vec::new();
+    let mut copy = false;
     ui.input(|i| {
         for event in &i.events {
             match event {
                 Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
                 Event::Paste(text) => bytes.extend(paste_bytes(text, bracketed)),
+                Event::Copy if has_selection => copy = true,
                 Event::Copy => bytes.push(0x03),
                 Event::Cut => bytes.push(0x18),
+                Event::Key {
+                    key: Key::C,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl && modifiers.shift => copy = true,
                 Event::Key {
                     key,
                     pressed: true,
@@ -290,9 +341,149 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
             }
         }
     });
+    if copy && let Some(sel) = term.selection {
+        let text = selection_text(session.view().parser.screen(), sel);
+        ui.ctx().copy_text(text);
+        term.copied_at = Some(Instant::now());
+        term.selection = None;
+    }
     if !bytes.is_empty() {
         term.scroll = 0;
+        term.selection = None;
         session.input(&bytes);
+    }
+}
+
+/// Where the screen's cells sit in the window.
+struct Grid {
+    origin: Pos2,
+    cell: egui::Vec2,
+    size: (NonZeroU16, NonZeroU16),
+}
+
+impl Grid {
+    fn cell(&self, pos: Pos2) -> Option<Cell> {
+        let rel = pos - self.origin;
+        let (row, col) = ((rel.y / self.cell.y).floor(), (rel.x / self.cell.x).floor());
+        let (rows, cols) = (f32::from(self.size.0.get()), f32::from(self.size.1.get()));
+        ((0.0..rows).contains(&row) && (0.0..cols).contains(&col))
+            .then_some((row as u16, col as u16))
+    }
+
+    /// The nearest cell, so a drag past the edge selects up to it.
+    fn clamped(&self, pos: Pos2) -> Cell {
+        let max = self.origin
+            + vec2(
+                f32::from(self.size.1.get()) * self.cell.x - 1.0,
+                f32::from(self.size.0.get()) * self.cell.y - 1.0,
+            );
+        let pos = pos.clamp(self.origin, max);
+        self.cell(pos).unwrap_or((0, 0))
+    }
+}
+
+/// Drag to select; the text is copied on release. Returns true when it was.
+fn select(
+    ui: &Ui,
+    response: &Response,
+    grid: &Grid,
+    screen: &vt100::Screen,
+    selection: &mut Option<Selection>,
+) -> bool {
+    if response.drag_started_by(PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        let cell = grid.clamped(origin);
+        *selection = Some(Selection {
+            anchor: cell,
+            head: cell,
+        });
+    }
+    if response.dragged_by(PointerButton::Primary)
+        && let Some(sel) = selection.as_mut()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        sel.head = grid.clamped(pos);
+    }
+    if response.clicked_by(PointerButton::Primary) {
+        *selection = None;
+    }
+    if !response.drag_stopped_by(PointerButton::Primary) {
+        return false;
+    }
+    match *selection {
+        Some(sel) if !sel.is_empty() => {
+            ui.ctx().copy_text(selection_text(screen, sel));
+            true
+        }
+        _ => {
+            *selection = None;
+            false
+        }
+    }
+}
+
+fn follow_links(ui: &Ui, response: &Response, grid: &Grid, screen: &vt100::Screen) {
+    let Some((row, col)) = response.hover_pos().and_then(|pos| grid.cell(pos)) else {
+        return;
+    };
+    let (line, offset) = logical_line(screen, row);
+    let Some(url) = url_at(&line, offset + usize::from(col)) else {
+        return;
+    };
+    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    if response.clicked_by(PointerButton::Primary) {
+        ui.ctx().open_url(OpenUrl::new_tab(url));
+    }
+}
+
+fn selection_text(screen: &vt100::Screen, sel: Selection) -> String {
+    let ((start_row, start_col), (end_row, end_col)) = sel.ordered();
+    let text = screen.contents_between(start_row, start_col, end_row, end_col + 1);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    lines.join("\n")
+}
+
+/// The row joined with the rows it wraps into (and from), one char per column, plus
+/// where `row` starts in it: a link the terminal wrapped is still one link.
+fn logical_line(screen: &vt100::Screen, row: u16) -> (Vec<char>, usize) {
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let mut first = row;
+    while first > 0 && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    let mut last = row;
+    while last + 1 < rows && screen.row_wrapped(last) {
+        last += 1;
+    }
+    let mut line = Vec::with_capacity(usize::from(last - first + 1) * usize::from(cols));
+    for r in first..=last {
+        for c in 0..cols {
+            let ch = screen
+                .cell(r, c)
+                .filter(|cell| !cell.is_wide_continuation())
+                .and_then(|cell| cell.contents().chars().next())
+                .unwrap_or(' ');
+            line.push(ch);
+        }
+    }
+    (line, usize::from(row - first) * usize::from(cols))
+}
+
+/// Files dropped on the terminal reach the agent as pasted paths. Only X11 delivers
+/// drops today: winit has no drag and drop on Wayland.
+fn accept_dropped_files(ui: &Ui, response: &Response, term: &mut TermState) {
+    let paths: Vec<PathBuf> = ui.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .collect()
+    });
+    if !paths.is_empty() && response.contains_pointer() {
+        term.paste(&paths_text(&paths));
+        response.request_focus();
     }
 }
 
@@ -304,6 +495,9 @@ fn scroll_history(ui: &Ui, term: &mut TermState, cell_h: f32) {
     term.scroll_rest += delta / cell_h;
     let lines = term.scroll_rest.trunc();
     term.scroll_rest -= lines;
+    if lines != 0.0 {
+        term.selection = None;
+    }
     term.scroll = if lines > 0.0 {
         term.scroll.saturating_add(lines as usize)
     } else {
@@ -319,6 +513,7 @@ fn paint_screen(
     origin: Pos2,
     (cell_w, cell_h): (f32, f32),
     font: &FontId,
+    selection: Option<Selection>,
 ) {
     let (rows, cols) = screen.size();
     let at = |row: u16, col: u16| origin + vec2(f32::from(col) * cell_w, f32::from(row) * cell_h);
@@ -345,7 +540,10 @@ fn paint_screen(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let (fg, bg) = cell_colors(cell);
+            let (fg, mut bg) = cell_colors(cell);
+            if selection.is_some_and(|sel| sel.contains((row, col))) {
+                bg = SELECTION_BG;
+            }
             let width = if cell.is_wide() { 2.0 } else { 1.0 };
             if bg != theme::BG_EDITOR {
                 let r = Rect::from_min_size(at(row, col), vec2(cell_w * width, cell_h));
@@ -483,6 +681,24 @@ mod tests {
             None,
             "plain letters arrive as text"
         );
+    }
+
+    #[test]
+    fn wrapped_link_is_found_from_either_row_and_reversed_drag_copies_in_order() {
+        let size = |n| NonZeroU16::new(n).unwrap();
+        let mut parser = vt100::Parser::new(size(3), size(10), 0);
+        parser.process(b"go http://a.io/xyz\r\nsecond");
+        let screen = parser.screen();
+        let (line, offset) = logical_line(screen, 1);
+        assert_eq!(offset, 10);
+        let url = url_at(&line, offset + 2);
+        assert_eq!(url.as_deref(), Some("http://a.io/xyz"));
+
+        let drag_up = Selection {
+            anchor: (2, 2),
+            head: (0, 3),
+        };
+        assert_eq!(selection_text(screen, drag_up), "http://a.io/xyz\nsec");
     }
 
     #[test]

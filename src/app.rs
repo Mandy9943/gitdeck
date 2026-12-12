@@ -19,6 +19,7 @@ use crate::theme;
 use crate::ui::diff_view;
 use crate::ui::image_view::ImageTabState;
 use crate::ui::agent_term;
+use crate::ui::term_text::paths_text;
 use crate::ui::agent_view::{self, AgentTabState};
 use crate::ui::graph;
 use crate::ui::modals;
@@ -307,6 +308,20 @@ impl GitDeckApp {
         tab.agent = Some(AgentTabState::new(address));
         self.tabs.push(tab);
         self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    fn paste_into_agent(&mut self, address: &str, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let agent = self
+            .tabs
+            .iter_mut()
+            .filter_map(|t| t.agent.as_mut())
+            .find(|a| a.address == address);
+        if let Some(agent) = agent {
+            agent.term.paste(&paths_text(paths));
+        }
     }
 
     fn tick_agent_tab(&mut self, ctx: &egui::Context) {
@@ -860,6 +875,9 @@ impl GitDeckApp {
                     self.request_open_workspace(path);
                 }
                 WorkerEvent::FolderPicked(None) => {}
+                WorkerEvent::ImagesPicked { address, paths } => {
+                    self.paste_into_agent(&address, &paths);
+                }
                 WorkerEvent::OpenFileFinished(Ok(())) => {}
                 WorkerEvent::OpenFileFinished(Err(err)) => {
                     self.push_toast("Could not open file".to_owned(), Some(err), true);
@@ -967,6 +985,9 @@ impl GitDeckApp {
                 UiCommand::ToggleHistory => {
                     self.config.history_visible = !self.config.history_visible;
                     self.config.save();
+                }
+                UiCommand::AttachImages(address) => {
+                    self.worker.send(WorkerRequest::PickImages { address });
                 }
                 UiCommand::AgentInterrupt(address) => {
                     self.herdr.request(HerdrRequest::Interrupt { address });
