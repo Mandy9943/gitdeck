@@ -107,7 +107,12 @@ pub fn show_sidebar(
                 show_agents_panel(ui, &all_agents, commands);
                 ui.add_space(8.0);
             }
-            if let Some(workspace) = workspace {
+            // A folder that is itself a repository already has its repository card.
+            let workspace_is_a_repo =
+                workspace.is_some_and(|w| repos.iter().any(|r| r.entry.root == w));
+            if let Some(workspace) = workspace
+                && !workspace_is_a_repo
+            {
                 show_workspace_card(ui, workspace, agents, commands);
                 ui.add_space(8.0);
             }

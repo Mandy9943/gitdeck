@@ -347,7 +347,11 @@ impl GitDeckApp {
         // The workspace folder is a root too, so an orchestrator agent started in the
         // parent folder (not a repo) still has a place; repos nested in it win.
         let mut roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
-        roots.extend(self.workspace.clone());
+        if let Some(ws) = &self.workspace
+            && !roots.contains(ws)
+        {
+            roots.push(ws.clone());
+        }
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
     }
 
