@@ -92,6 +92,22 @@ pub fn rename_labels(address: &str, title: &str) -> serde_json::Value {
 /// Marks the terminals GitDeck opened as plain shells (dev servers, commands).
 pub const SHELL_LABEL: &str = "gitdeck.shell";
 
+/// `terminal.run` params for an agent when the Herdr window is closed: the task
+/// goes as its first argument, which is how claude and codex take a first prompt.
+/// It is removed once it ends, like a shell.
+pub fn agent_run_params(folder: &Path, argv: &[String], task: Option<&str>) -> serde_json::Value {
+    let mut argv = argv.to_vec();
+    if let Some(task) = task.map(str::trim).filter(|t| !t.is_empty()) {
+        argv.push(task.to_owned());
+    }
+    serde_json::json!({
+        "argv": argv,
+        "cwd": folder.display().to_string(),
+        "no_parent": true,
+        "rm": true,
+    })
+}
+
 /// `terminal.run` params for `argv` in `folder`; an empty `argv` is the machine's
 /// shell. With no parent it keeps running after GitDeck closes (a dev server
 /// survives a restart and shows up again under TERMINALS); `rm` lets `exit` or Kill
@@ -452,6 +468,18 @@ mod tests {
         let t = term(json!({"foreground": {"pid": 9, "name": "claude", "cwd": "/w/app/sub"}}));
         assert_eq!(t.work_dir(), "/w/app/sub");
         assert_eq!(term(json!({})).work_dir(), "/w/app");
+    }
+
+    #[test]
+    fn an_agent_started_without_the_herdr_window_gets_its_task_as_the_first_prompt() {
+        let argv = vec!["claude".to_owned()];
+        let params = agent_run_params(Path::new("/w/api"), &argv, Some("fix the login"));
+        assert_eq!(params["argv"], json!(["claude", "fix the login"]));
+        assert_eq!(params["cwd"], "/w/api");
+        assert_eq!(params["no_parent"], true);
+        assert!(params["labels"].get(SHELL_LABEL).is_none(), "an agent, not a shell");
+        let blank = agent_run_params(Path::new("/w/api"), &argv, Some("  "));
+        assert_eq!(blank["argv"], json!(["claude"]));
     }
 
     #[test]

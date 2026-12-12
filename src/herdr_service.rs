@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::Context;
 use gitdeck::herdr::client::{ClientError, Connection};
-use gitdeck::herdr::model::{HerdrModel, Terminal};
+use gitdeck::herdr::model::{self, HerdrModel, Terminal};
 use gitdeck::herdr::{endpoint, herdr_app};
 use serde_json::{Value, json};
 
@@ -274,11 +274,35 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
                         label: format!("Agent launched in {repo_name}"),
                     })
                 }
+                // Without the Herdr window the agent still runs in hc, in a GitDeck tab.
+                Err(text) if text == NO_HERDR_WINDOW => {
+                    let params = model::agent_run_params(&folder, &argv, task.as_deref());
+                    match call("terminal.run", params) {
+                        Ok(reply) => {
+                            if let Some(address) = reply["address"].as_str() {
+                                out.emit(HerdrEvent::Launched {
+                                    address: address.to_owned(),
+                                });
+                            }
+                            out.emit(HerdrEvent::Done {
+                                label: format!("Agent launched in {repo_name}"),
+                            });
+                        }
+                        Err(e) => {
+                            out.emit(HerdrEvent::Error {
+                                text: error_text(&e),
+                            });
+                        }
+                    }
+                    true
+                }
                 Err(text) => out.emit(HerdrEvent::Error { text }),
             };
         }
     }
 }
+
+const NO_HERDR_WINDOW: &str = "Open Herdr to use this action";
 
 fn run_herdr_app(args: &[String]) -> Result<String, String> {
     let output = Command::new("herdr-app").args(args).output().map_err(|e| {
@@ -299,7 +323,7 @@ fn run_herdr_app(args: &[String]) -> Result<String, String> {
         stderr.trim().to_owned()
     };
     if detail.contains("no Herdr window") {
-        Err("Open Herdr to use this action".to_owned())
+        Err(NO_HERDR_WINDOW.to_owned())
     } else {
         Err(format!("herdr-app: {detail}"))
     }
