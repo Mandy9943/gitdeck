@@ -77,7 +77,20 @@ fn parse_cli_workspace() -> Option<PathBuf> {
     }
 }
 
+/// `gitdeck --dictate <model-dir>` runs the windowless dictation child instead of the app.
+fn run_dictation_child_if_asked() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--dictate")) {
+        return;
+    }
+    let model_dir = args.next().map(PathBuf::from).unwrap_or_default();
+    let input = std::io::BufReader::new(std::io::stdin());
+    let code = gitdeck::dictation::child::run_child(&model_dir, input, std::io::stdout().lock());
+    std::process::exit(code);
+}
+
 fn main() -> eframe::Result {
+    run_dictation_child_if_asked();
     let cli_workspace = parse_cli_workspace();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
