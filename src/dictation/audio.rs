@@ -5,12 +5,18 @@ use std::sync::mpsc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SizedSample, Stream, StreamConfig};
 
+pub enum AudioChunk {
+    Samples(Vec<f32>),
+    /// The device stopped delivering audio (unplugged, taken by another program).
+    Failed(String),
+}
+
 /// Opens the input device (`None` = the system default) and sends its audio, mixed
 /// down to mono, through `tx`. Returns the running stream and its sample rate; the
 /// caller resamples, because sherpa's resampler cannot live in the audio callback.
 pub fn open_input(
     device: Option<&str>,
-    tx: mpsc::Sender<Vec<f32>>,
+    tx: mpsc::Sender<AudioChunk>,
 ) -> Result<(Stream, u32), String> {
     let host = cpal::default_host();
     let device = match device {
@@ -42,10 +48,11 @@ pub fn open_input(
 fn build<T: SizedSample + Copy + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
-    tx: mpsc::Sender<Vec<f32>>,
+    tx: mpsc::Sender<AudioChunk>,
     to_f32: fn(T) -> f32,
 ) -> Result<Stream, String> {
     let channels = usize::from(config.channels).max(1);
+    let errors = tx.clone();
     device
         .build_input_stream(
             config,
@@ -54,9 +61,11 @@ fn build<T: SizedSample + Copy + 'static>(
                     .chunks(channels)
                     .map(|frame| frame.iter().map(|&s| to_f32(s)).sum::<f32>() / channels as f32)
                     .collect();
-                let _ = tx.send(mono);
+                let _ = tx.send(AudioChunk::Samples(mono));
             },
-            |_| {},
+            move |e| {
+                let _ = errors.send(AudioChunk::Failed(format!("the microphone stopped: {e}")));
+            },
             None,
         )
         .map_err(|e| format!("the microphone cannot be opened: {e}"))
