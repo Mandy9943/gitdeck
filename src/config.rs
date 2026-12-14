@@ -24,6 +24,8 @@ pub struct AppConfig {
     pub agent_prompt: Option<String>,
     /// Project folder -> text added under the global prompt for its agents.
     pub project_agent_prompts: HashMap<String, String>,
+    /// Phrase -> its correction in dictated text, on top of the built-in ones.
+    pub dictation_replacements: Vec<(String, String)>,
 }
 
 impl Default for AppConfig {
@@ -40,6 +42,7 @@ impl Default for AppConfig {
             containers_view: false,
             agent_prompt: None,
             project_agent_prompts: HashMap::new(),
+            dictation_replacements: Vec::new(),
         }
     }
 }
