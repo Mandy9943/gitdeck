@@ -111,7 +111,14 @@ fn fetch_into(
             total: spec.archive_bytes,
         })
     })?;
-    run(Command::new("tar").arg("xjf").arg(&archive).arg("-C").arg(partial), "tar")?;
+    run(
+        Command::new("tar")
+            .arg("xjf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(partial),
+        "tar",
+    )?;
     let _ = fs::remove_file(&archive);
 
     let unpacked = partial.join(spec.archive_root);
@@ -124,7 +131,10 @@ fn fetch_into(
     for file in all_files {
         let actual = sha256(&unpacked.join(file.name))?;
         if actual != file.sha256 {
-            return Err(format!("{} does not match its expected checksum", file.name));
+            return Err(format!(
+                "{} does not match its expected checksum",
+                file.name
+            ));
         }
     }
 
@@ -171,7 +181,10 @@ fn run(cmd: &mut Command, name: &str) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("{name} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "{name} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -187,7 +200,11 @@ fn sha256(path: &Path) -> Result<String, String> {
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text.split_whitespace().next().unwrap_or_default().to_owned())
+    Ok(text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned())
 }
 
 #[cfg(test)]
@@ -205,8 +222,13 @@ mod tests {
     }
 
     /// A tiny model: `fixture-root/{a,b}.txt` in a tar.bz2, plus a loose `vad.onnx`.
-    fn fixture_spec(name: &str, corrupt_a: bool, archive_url: Option<&str>) -> (ModelSpec, PathBuf) {
-        let base = std::env::temp_dir().join(format!("gitdeck-model-{name}-{}", std::process::id()));
+    fn fixture_spec(
+        name: &str,
+        corrupt_a: bool,
+        archive_url: Option<&str>,
+    ) -> (ModelSpec, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("gitdeck-model-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let src = base.join("src/fixture-root");
         fs::create_dir_all(&src).unwrap();
@@ -223,15 +245,28 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        let a_hash = if corrupt_a { "0".repeat(64) } else { sha(&src.join("a.txt")) };
+        let a_hash = if corrupt_a {
+            "0".repeat(64)
+        } else {
+            sha(&src.join("a.txt"))
+        };
         let files: &'static [ModelFile] = Box::leak(Box::new([
-            ModelFile { name: "a.txt", sha256: leak(a_hash) },
-            ModelFile { name: "b.txt", sha256: leak(sha(&src.join("b.txt"))) },
+            ModelFile {
+                name: "a.txt",
+                sha256: leak(a_hash),
+            },
+            ModelFile {
+                name: "b.txt",
+                sha256: leak(sha(&src.join("b.txt"))),
+            },
         ]));
         let vad_url = leak(format!("file://{}", base.join("vad.onnx").display()));
         let extra: &'static [(&'static str, ModelFile)] = Box::leak(Box::new([(
             vad_url,
-            ModelFile { name: "vad.onnx", sha256: leak(sha(&base.join("vad.onnx"))) },
+            ModelFile {
+                name: "vad.onnx",
+                sha256: leak(sha(&base.join("vad.onnx"))),
+            },
         )]));
         let url = archive_url
             .map(str::to_owned)

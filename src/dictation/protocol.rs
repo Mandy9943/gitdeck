@@ -97,6 +97,9 @@ mod tests {
         );
         assert_eq!(ChildEvent::parse("basura"), None);
         assert_eq!(ChildCommand::parse(" stop \n"), Some(ChildCommand::Stop));
-        assert_eq!(ChildCommand::parse(ChildCommand::Start.encode()), Some(ChildCommand::Start));
+        assert_eq!(
+            ChildCommand::parse(ChildCommand::Start.encode()),
+            Some(ChildCommand::Start)
+        );
     }
 }

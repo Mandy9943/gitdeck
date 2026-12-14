@@ -25,7 +25,11 @@ struct Listening {
     resampler: LinearResampler,
 }
 
-pub fn run_child(model_dir: &Path, input: impl BufRead + Send + 'static, mut out: impl Write) -> i32 {
+pub fn run_child(
+    model_dir: &Path,
+    input: impl BufRead + Send + 'static,
+    mut out: impl Write,
+) -> i32 {
     let loaded = ParakeetEngine::load(model_dir, THREADS)
         .and_then(|engine| Segmenter::load(&model_dir.join(VAD_FILE)).map(|seg| (engine, seg)));
     let (engine, mut segmenter) = match loaded {
@@ -125,7 +129,11 @@ fn drain(l: &Listening, flush: bool) -> Vec<f32> {
     l.resampler.resample(&raw, flush)
 }
 
-fn emit_texts(out: &mut impl Write, engine: &impl Transcriber, segments: Vec<Vec<f32>>) -> std::io::Result<()> {
+fn emit_texts(
+    out: &mut impl Write,
+    engine: &impl Transcriber,
+    segments: Vec<Vec<f32>>,
+) -> std::io::Result<()> {
     for segment in segments {
         let text = engine.transcribe(&segment);
         if !text.is_empty() {

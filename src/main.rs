@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod desktop;
 mod dictation_service;
+mod dictation_ui;
 mod docker_service;
 mod herdr_service;
 mod herdr_watch;

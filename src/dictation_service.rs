@@ -134,7 +134,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn service_with_script(name: &str, body: &str) -> DictationService {
-        let dir = std::env::temp_dir().join(format!("gitdeck-dictsvc-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gitdeck-dictsvc-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("child.sh");
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -142,7 +143,10 @@ mod tests {
         DictationService::new(script, dir)
     }
 
-    fn poll_until(svc: &mut DictationService, done: impl Fn(&ServiceEvent) -> bool) -> Vec<ServiceEvent> {
+    fn poll_until(
+        svc: &mut DictationService,
+        done: impl Fn(&ServiceEvent) -> bool,
+    ) -> Vec<ServiceEvent> {
         let start = Instant::now();
         let mut seen = Vec::new();
         while start.elapsed() < Duration::from_secs(5) {
@@ -164,7 +168,9 @@ mod tests {
             r#"read l; echo '{"ev":"ready"}'; echo '{"ev":"text","text":"hola"}'; read l"#,
         );
         svc.start().unwrap();
-        let evs = poll_until(&mut svc, |e| *e == ServiceEvent::Child(ChildEvent::Text("hola".into())));
+        let evs = poll_until(&mut svc, |e| {
+            *e == ServiceEvent::Child(ChildEvent::Text("hola".into()))
+        });
         assert_eq!(evs[0], ServiceEvent::Child(ChildEvent::Ready));
     }
 

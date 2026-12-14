@@ -52,7 +52,9 @@ fn missing_model_emits_error_and_exits() {
 
 #[test]
 fn child_exits_on_stdin_eof() {
-    let Some(dir) = model_dir_from_env() else { return };
+    let Some(dir) = model_dir_from_env() else {
+        return;
+    };
     let mut child = spawn_child(dir);
     assert!(first_line(&mut child).contains(r#""ev":"ready""#));
     drop(child.stdin.take());
@@ -63,7 +65,9 @@ fn child_exits_on_stdin_eof() {
 
 #[test]
 fn spanish_wav_becomes_text_through_vad_and_engine() {
-    let Some(dir) = model_dir_from_env() else { return };
+    let Some(dir) = model_dir_from_env() else {
+        return;
+    };
     let mut seg = Segmenter::load(&dir.join("silero_vad.onnx")).unwrap();
     let engine = ParakeetEngine::load(&dir, 2).unwrap();
     let wave = sherpa_onnx::Wave::read(dir.join("test_wavs/es.wav").to_str().unwrap()).unwrap();

@@ -8,7 +8,10 @@ use cpal::{SampleFormat, SizedSample, Stream, StreamConfig};
 /// Opens the input device (`None` = the system default) and sends its audio, mixed
 /// down to mono, through `tx`. Returns the running stream and its sample rate; the
 /// caller resamples, because sherpa's resampler cannot live in the audio callback.
-pub fn open_input(device: Option<&str>, tx: mpsc::Sender<Vec<f32>>) -> Result<(Stream, u32), String> {
+pub fn open_input(
+    device: Option<&str>,
+    tx: mpsc::Sender<Vec<f32>>,
+) -> Result<(Stream, u32), String> {
     let host = cpal::default_host();
     let device = match device {
         None => host

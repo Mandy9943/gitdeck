@@ -67,7 +67,10 @@ pub struct Segmenter {
 impl Segmenter {
     pub fn load(vad_path: &Path) -> Result<Self, String> {
         if !vad_path.is_file() {
-            return Err(format!("the voice detector is missing: {}", vad_path.display()));
+            return Err(format!(
+                "the voice detector is missing: {}",
+                vad_path.display()
+            ));
         }
         let config = VadModelConfig {
             silero_vad: SileroVadModelConfig {

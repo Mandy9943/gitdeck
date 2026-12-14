@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
 
+use gitdeck::dictation::model::{DownloadProgress, models_root};
+
 use crate::git::ChangeKind;
 use crate::git::worktree::{TreeRoot, join_rel};
 use crate::theme;
@@ -17,6 +19,77 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
 
     match state {
+        ModalState::DictationModel { address, progress } => {
+            let address = address.clone();
+            let downloading = matches!(
+                progress,
+                Some(DownloadProgress::Bytes { .. } | DownloadProgress::Verifying)
+            );
+            let resp =
+                Modal::new(Id::unique("dictation_model_modal")).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(
+                        RichText::new("Download the voice model")
+                            .strong()
+                            .size(15.0)
+                            .color(theme::TEXT_BRIGHT),
+                    );
+                    ui.add_space(6.0);
+                    let place = models_root()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "your data folder".to_owned());
+                    ui.label(
+                        RichText::new(format!(
+                            "Dictation transcribes on this computer; nothing you say leaves it. \
+                         It needs a speech model: about 490 MB to download (640 MB on disk), \
+                         once, from github.com/k2-fsa/sherpa-onnx, kept in {place}."
+                        ))
+                        .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(10.0);
+                    match progress {
+                        Some(DownloadProgress::Bytes { done, total }) => {
+                            let mb = |b: &u64| *b as f32 / 1_000_000.0;
+                            ui.add(
+                                egui::ProgressBar::new(mb(done) / mb(total).max(1.0))
+                                    .text(format!("{:.0} / {:.0} MB", mb(done), mb(total))),
+                            );
+                        }
+                        Some(DownloadProgress::Verifying) => {
+                            ui.label(RichText::new("Checking the files…").color(theme::TEXT_MUTED));
+                        }
+                        Some(DownloadProgress::Failed(err)) => {
+                            ui.label(RichText::new(err.as_str()).color(theme::STATUS_DELETED));
+                        }
+                        None | Some(DownloadProgress::Done(_)) => {}
+                    }
+                    if !downloading {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            let label = if progress.is_some() {
+                                "Retry"
+                            } else {
+                                "Download"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(label).color(theme::ON_ACCENT))
+                                        .fill(theme::ACCENT),
+                                )
+                                .clicked()
+                            {
+                                commands.push(UiCommand::DownloadDictationModel(address.clone()));
+                            }
+                        });
+                    }
+                });
+            if !downloading && (resp.backdrop_response.clicked() || esc) {
+                close = true;
+            }
+        }
         ModalState::ConfirmDiscard {
             repo_root,
             change,

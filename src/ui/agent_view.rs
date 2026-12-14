@@ -1,15 +1,18 @@
 use egui::{Align, Frame, Layout, Margin, RichText, Ui};
 use gitdeck::herdr::model::Terminal;
 
+use crate::dictation_ui::DictationBadge;
 use crate::theme;
 use crate::ui::UiCommand;
-use crate::ui::agent_term::{TermState, show_terminal};
+use crate::ui::agent_term::{TermState, show_terminal, take_dictation_toggle};
 
 pub struct AgentTabState {
     pub address: String,
     pub term: TermState,
     pub seen_written: Option<u64>,
     pub finished: bool,
+    /// Set by the app while this tab is being dictated into.
+    pub dictation: Option<DictationBadge>,
 }
 
 impl AgentTabState {
@@ -19,6 +22,7 @@ impl AgentTabState {
             term: TermState::new(),
             seen_written: None,
             finished: false,
+            dictation: None,
         }
     }
 }
@@ -45,6 +49,9 @@ pub fn show_agent_tab(
             show_agent_header(ui, agent, terminal, commands);
         });
     show_terminal(ui, &mut agent.term, &agent.address, font_size);
+    if take_dictation_toggle(ui.ctx()) && !agent.finished {
+        commands.push(UiCommand::ToggleDictation(agent.address.clone()));
+    }
 }
 
 fn show_agent_header(
@@ -91,6 +98,22 @@ fn show_agent_header(
                 .on_hover_text("End it and remove its terminal from Herdr");
             if kill.clicked() {
                 commands.push(UiCommand::ConfirmKill(address.clone()));
+            }
+            let dictate_label = if agent.dictation.is_some() {
+                "■ Stop"
+            } else {
+                "🎤 Dictate"
+            };
+            let dictate = ui
+                .add_enabled(!agent.finished, egui::Button::new(dictate_label))
+                .on_hover_text(
+                    "Speak and the text is typed here, without sending it (Ctrl+Shift+Space)",
+                );
+            if dictate.clicked() {
+                commands.push(UiCommand::ToggleDictation(address.clone()));
+            }
+            if let Some(badge) = agent.dictation {
+                ui.label(RichText::new(badge.label()).small().color(theme::ACCENT));
             }
             let attach = ui
                 .add_enabled(!agent.finished, egui::Button::new("Attach images"))

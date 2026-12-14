@@ -57,6 +57,10 @@ pub enum UiCommand {
     },
     OpenNewAgentModal(PathBuf),
     AgentInterrupt(String),
+    /// Starts or stops dictating into this agent.
+    ToggleDictation(String),
+    /// Fetches the voice model, then dictates into this agent.
+    DownloadDictationModel(String),
     /// Pick image files and paste their paths into this agent.
     AttachImages(String),
     ToggleHistory,
@@ -525,6 +529,11 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    DictationModel {
+        /// The agent that asked to dictate; dictation starts there once the model is in.
+        address: String,
+        progress: Option<gitdeck::dictation::model::DownloadProgress>,
+    },
     NewAgent {
         /// The repo or workspace the modal was opened for; its prompt is the project one.
         project: PathBuf,

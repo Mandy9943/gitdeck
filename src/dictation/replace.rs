@@ -11,7 +11,11 @@ pub const DEFAULT_REPLACEMENTS: &[(&str, &str)] = &[
 pub fn effective_replacements(user: &[(String, String)]) -> Vec<(String, String)> {
     let mut map: Vec<(String, String)> = DEFAULT_REPLACEMENTS
         .iter()
-        .filter(|(from, _)| !user.iter().any(|(u, _)| u.to_lowercase() == from.to_lowercase()))
+        .filter(|(from, _)| {
+            !user
+                .iter()
+                .any(|(u, _)| u.to_lowercase() == from.to_lowercase())
+        })
         .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
         .collect();
     map.extend(user.iter().cloned());
@@ -19,8 +23,9 @@ pub fn effective_replacements(user: &[(String, String)]) -> Vec<(String, String)
 }
 
 pub fn apply_replacements(text: &str, map: &[(String, String)]) -> String {
-    map.iter()
-        .fold(text.to_owned(), |acc, (from, to)| replace_word(&acc, from, to))
+    map.iter().fold(text.to_owned(), |acc, (from, to)| {
+        replace_word(&acc, from, to)
+    })
 }
 
 /// Replaces `from` wherever it appears as whole words, ignoring case.
