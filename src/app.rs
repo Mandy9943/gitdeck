@@ -116,7 +116,11 @@ impl GitDeckApp {
             herdr_terminals: Vec::new(),
             herdr_agents: HashMap::new(),
             agent_watch: AgentWatch::default(),
-            child_tabs: ChildTabs::default(),
+            child_tabs: ChildTabs::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64),
+            ),
             config,
         };
 

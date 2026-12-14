@@ -52,6 +52,9 @@ pub struct Terminal {
     /// The terminal that started it (`hc run` from inside an agent), set once at start.
     #[serde(default)]
     pub parent: Option<String>,
+    /// When it started (epoch ms).
+    #[serde(default)]
+    pub created_ms: u64,
     #[serde(default)]
     pub cols: u16,
     #[serde(default)]
@@ -218,46 +221,46 @@ impl Terminal {
 
 /// Agents that an agent open in a GitDeck tab starts with `hc run` (sub-agents, or
 /// "siblings" with `--outlive-parent`) open in tabs of their own, without the Herdr window.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ChildTabs {
-    /// Terminals already decided on; `None` until the first list arrives.
-    seen: Option<HashSet<String>>,
+    /// Terminals started before this (epoch ms: GitDeck's start) are left alone, so a
+    /// restart does not reopen tabs the user closed.
+    since_ms: u64,
+    /// Children already opened, by address and start time (addresses restart with hc).
+    opened: HashSet<(String, u64)>,
 }
 
 impl ChildTabs {
-    /// `(child, parent)` pairs to open now, given which addresses have a tab. The first
-    /// list only records what already exists, so a restart or reconnect does not reopen
-    /// tabs the user closed. A child that is not an agent yet (its program is still
-    /// starting) is looked at again on the next change.
+    pub fn new(since_ms: u64) -> Self {
+        Self {
+            since_ms,
+            opened: HashSet::new(),
+        }
+    }
+
+    /// `(child, parent)` pairs to open now, given which addresses have a tab. Judged by
+    /// when the child started, not by when GitDeck first saw it, so one born while the
+    /// connection to hc was down still opens once it is back. A child that is not an
+    /// agent yet (its program is still starting) is looked at again on the next change.
     pub fn to_open(
         &mut self,
         terminals: &[Terminal],
         has_tab: impl Fn(&str) -> bool,
     ) -> Vec<(String, String)> {
-        if terminals.is_empty() {
-            // Disconnected (or nothing runs): the next list is a fresh start.
-            self.seen = None;
-            return Vec::new();
+        if !terminals.is_empty() {
+            self.opened
+                .retain(|(a, ms)| terminals.iter().any(|t| &t.address == a && t.created_ms == *ms));
         }
-        let Some(seen) = self.seen.as_mut() else {
-            self.seen = Some(terminals.iter().map(|t| t.address.clone()).collect());
-            return Vec::new();
-        };
-        seen.retain(|a| terminals.iter().any(|t| &t.address == a));
         let mut open = Vec::new();
         for t in terminals {
-            if seen.contains(&t.address) {
+            if t.created_ms < self.since_ms {
                 continue;
             }
-            match t.parent.as_deref().filter(|p| has_tab(p)) {
-                Some(parent) if t.is_agent() => {
-                    open.push((t.address.clone(), parent.to_owned()));
-                    seen.insert(t.address.clone());
-                }
-                Some(_) => {}
-                None => {
-                    seen.insert(t.address.clone());
-                }
+            let Some(parent) = t.parent.as_deref().filter(|p| has_tab(p)) else {
+                continue;
+            };
+            if t.is_agent() && self.opened.insert((t.address.clone(), t.created_ms)) {
+                open.push((t.address.clone(), parent.to_owned()));
             }
         }
         open
@@ -535,36 +538,38 @@ mod tests {
 
     #[test]
     fn agents_started_by_an_open_agent_open_beside_it() {
-        let t = |addr: &str, parent: Option<&str>, argv: &[&str]| {
-            term(json!({"address": addr, "parent": parent, "argv": argv}))
+        let t = |addr: &str, parent: Option<&str>, ms: u64, argv: &[&str]| {
+            term(json!({"address": addr, "parent": parent, "created_ms": ms, "argv": argv}))
         };
         let open = |a: &str| a == "t1";
-        let mut tabs = ChildTabs::default();
-        let first = vec![t("t1", None, &["claude"]), t("t2", Some("t1"), &["claude"])];
-        assert!(tabs.to_open(&first, open).is_empty(), "what exists at start stays as it is");
+        let mut tabs = ChildTabs::new(1000);
+        let mut list = vec![
+            t("t1", None, 500, &["claude"]),
+            t("t2", Some("t1"), 900, &["claude"]),
+        ];
+        assert!(tabs.to_open(&list, open).is_empty(), "started before GitDeck: left alone");
 
-        let mut next = first.clone();
-        next.push(t("t3", Some("t1"), &["claude", "audit deps"]));
-        next.push(t("t4", Some("t9"), &["claude"]));
-        next.push(t("t5", None, &["codex"]));
-        next.push(t("t6", Some("t1"), &["npm", "test"]));
+        list.push(t("t3", Some("t1"), 1100, &["claude", "audit deps"]));
+        list.push(t("t4", Some("t9"), 1100, &["claude"]));
+        list.push(t("t5", None, 1100, &["codex"]));
+        list.push(t("t6", Some("t1"), 1100, &["npm", "test"]));
         assert_eq!(
-            tabs.to_open(&next, open),
+            tabs.to_open(&list, open),
             vec![("t3".to_owned(), "t1".to_owned())],
             "only agents whose parent has a tab"
         );
-        assert!(tabs.to_open(&next, open).is_empty(), "opened once");
+        assert!(tabs.to_open(&list, open).is_empty(), "opened once");
 
         // t6's program turns out to be an agent (a wrapper script that runs claude).
-        next[5] = term(json!({"address": "t6", "parent": "t1", "argv": ["run.sh"],
-            "foreground": {"pid": 1, "name": "claude", "cwd": "/w"}}));
-        assert_eq!(tabs.to_open(&next, open), vec![("t6".to_owned(), "t1".to_owned())]);
+        list[5] = term(json!({"address": "t6", "parent": "t1", "created_ms": 1100,
+            "argv": ["run.sh"], "foreground": {"pid": 1, "name": "claude", "cwd": "/w"}}));
+        assert_eq!(tabs.to_open(&list, open), vec![("t6".to_owned(), "t1".to_owned())]);
 
+        // Connection to hc lost (empty list) and back: what was open stays closed,
+        // and a child born meanwhile still opens.
         assert!(tabs.to_open(&[], open).is_empty());
-        assert!(
-            tabs.to_open(&next, open).is_empty(),
-            "after a reconnect the list is a fresh start"
-        );
+        list.push(t("t7", Some("t1"), 1200, &["claude"]));
+        assert_eq!(tabs.to_open(&list, open), vec![("t7".to_owned(), "t1".to_owned())]);
     }
 
     #[test]
