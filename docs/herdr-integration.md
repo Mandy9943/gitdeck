@@ -57,7 +57,7 @@ exige una **nueva generación de protocolo**. Por eso GitDeck:
 Campos de `Terminal` que leemos: `address`, `name`, `title`, `cwd`,
 `foreground.cwd`, `foreground.name`, `state`, `status` (objeto
 `{state, app, kind, msg, title, progress}` o null), `reported`, `turn`, `labels`,
-`parent`.
+`parent`, `created_ms`.
 
 ## Agentes hermanos sin la ventana de Herdr
 
@@ -66,9 +66,12 @@ Un agente que tenés abierto en una pestaña de GitDeck puede lanzar otros con
 repo). hc guarda quién lo lanzó en `parent`; cuando aparece un agente nuevo cuyo
 `parent` tiene pestaña en GitDeck, GitDeck le abre una pestaña justo al lado (sin
 quitarte la que estás mirando). No hace falta `herdr-app` ni la ventana de Herdr.
-Con `--no-parent` el vínculo se pierde y no se abre nada. Lo que ya existía al
-conectar no se reabre, así que una pestaña que cerraste queda cerrada
-(`ChildTabs` en `src/herdr/model.rs`). El prompt que GitDeck le pasa a Claude
+Con `--no-parent` (o si `hc` no sabe desde qué terminal lo llamaron, porque
+falta `HC_TERMINAL_ID`) el vínculo se pierde y no se abre nada: `hc ls --json`
+muestra el `parent` de cada terminal. Se decide por `created_ms`: solo se abren
+los que nacieron después de abrir GitDeck, así que una pestaña que cerraste no
+vuelve al reiniciar, y un agente que nació mientras se cortó la conexión con hc
+igual se abre al volver (`ChildTabs` en `src/herdr/model.rs`). El prompt que GitDeck le pasa a Claude
 (`DEFAULT_AGENT_PROMPT`) se lo explica al agente.
 
 ## Eventos
