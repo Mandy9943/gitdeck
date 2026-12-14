@@ -144,9 +144,7 @@ fn run_event_loop(out: &Emitter) {
 
 /// Ok(()) only when the UI went away; any connection problem is an Err.
 fn stream_events(out: &Emitter, attempt: &mut u32) -> Result<(), ClientError> {
-    let path = endpoint::default_socket()
-        .ok_or_else(|| ClientError::Io(std::io::ErrorKind::NotFound.into()))?;
-    let conn = Connection::connect(&path)?;
+    let conn = connect()?;
     let version = conn.core_version.clone();
     let (seq, terminals, mut stream) = conn.subscribe()?;
     *attempt = 0;
@@ -165,9 +163,45 @@ fn stream_events(out: &Emitter, attempt: &mut u32) -> Result<(), ClientError> {
 }
 
 fn call(method: &str, params: Value) -> Result<Value, ClientError> {
+    connect()?.call(method, params)
+}
+
+/// After a reboot nothing has started hc yet: the Herdr window or any `hc` command
+/// would, but GitDeck talks to the socket directly, so it starts the server itself.
+fn connect() -> Result<Connection, ClientError> {
+    match open_socket() {
+        Err(ClientError::Io(e)) if core_not_running(&e) => {
+            start_core()?;
+            open_socket()
+        }
+        other => other,
+    }
+}
+
+fn open_socket() -> Result<Connection, ClientError> {
     let path = endpoint::default_socket()
         .ok_or_else(|| ClientError::Io(std::io::ErrorKind::NotFound.into()))?;
-    Connection::connect(&path)?.call(method, params)
+    Connection::connect(&path)
+}
+
+fn core_not_running(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
+fn start_core() -> Result<(), ClientError> {
+    let output = Command::new("hc").args(["server", "start"]).output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(ClientError::Io(std::io::Error::other(format!(
+            "hc server start: {}",
+            stderr.trim()
+        ))))
+    }
 }
 
 fn error_text(e: &ClientError) -> String {
