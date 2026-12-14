@@ -1796,6 +1796,18 @@ impl GitDeckApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(concat!(
+                                "v",
+                                env!("CARGO_PKG_VERSION"),
+                                " · ",
+                                env!("GITDECK_BUILD_COMMIT")
+                            ))
+                            .small()
+                            .color(theme::TEXT_MUTED),
+                        )
+                        .on_hover_text(concat!("Built from commit ", env!("GITDECK_BUILD_COMMIT"), " (", env!("GITDECK_BUILD_DATE"), ")"));
+                        ui.separator();
                         if let Some(toast) = &self.toast {
                             if let Some(details) = &toast.details
                                 && ui
