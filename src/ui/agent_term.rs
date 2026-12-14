@@ -182,9 +182,11 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         });
         forward_input(ui, term);
     }
-    if response.hovered() {
-        scroll_history(ui, term, cell_h);
-    }
+    let wheel_px = if response.hovered() {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
     accept_dropped_files(ui, &response, term);
 
     let painter = ui.painter_at(rect);
@@ -193,15 +195,32 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         return;
     };
     let mut view = session.view();
-    view.parser.screen_mut().set_scrollback(term.scroll);
-    term.scroll = view.parser.screen().scrollback();
     let origin = rect.min + vec2(PAD, PAD);
-    let screen = view.parser.screen();
     let grid = Grid {
         origin,
         cell: vec2(cell_w, cell_h),
-        size: screen.size(),
+        size: view.parser.screen().size(),
     };
+    if wheel_px != 0.0 {
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let at = pointer.map_or((0, 0), |p| grid.clamped(p));
+        let screen = view.parser.screen();
+        let steps = if wheel_goes_to_program(screen) {
+            let notches = wheel_steps(&mut term.scroll_rest, wheel_px, cell_h * LINES_PER_NOTCH);
+            session.input(&wheel_bytes(screen, notches, at));
+            notches
+        } else {
+            let lines = wheel_steps(&mut term.scroll_rest, wheel_px, cell_h);
+            term.scroll = term.scroll.saturating_add_signed(lines as isize);
+            lines
+        };
+        if steps != 0 {
+            term.selection = None;
+        }
+    }
+    view.parser.screen_mut().set_scrollback(term.scroll);
+    term.scroll = view.parser.screen().scrollback();
+    let screen = view.parser.screen();
     if select(ui, &response, &grid, screen, &mut term.selection) {
         term.copied_at = Some(Instant::now());
     }
@@ -487,22 +506,54 @@ fn accept_dropped_files(ui: &Ui, response: &Response, term: &mut TermState) {
     }
 }
 
-fn scroll_history(ui: &Ui, term: &mut TermState, cell_h: f32) {
-    let delta = ui.input(|i| i.smooth_scroll_delta.y);
-    if delta == 0.0 {
-        return;
+/// What one wheel notch scrolls, as terminals report it to a program.
+const LINES_PER_NOTCH: f32 = 3.0;
+
+/// Whole steps of `step_px` in `delta_px` (up is positive), carrying the remainder.
+fn wheel_steps(rest: &mut f32, delta_px: f32, step_px: f32) -> i32 {
+    *rest += delta_px / step_px;
+    let steps = rest.trunc();
+    *rest -= steps;
+    steps as i32
+}
+
+/// A full-screen program (Claude Code's fullscreen mode, less, vim) has no history
+/// here to scroll: the wheel is its to handle, as mouse events or arrow keys.
+fn wheel_goes_to_program(screen: &vt100::Screen) -> bool {
+    screen.alternate_screen() || screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
+}
+
+/// `notches` wheel steps (up is positive) at `cell` (row, col), in the form the program
+/// asked for: mouse reports when it tracks the mouse, otherwise arrow keys like xterm's
+/// alternate scroll.
+fn wheel_bytes(screen: &vt100::Screen, notches: i32, (row, col): Cell) -> Vec<u8> {
+    let up = notches > 0;
+    let mut out = Vec::new();
+    if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None {
+        let key = if up { Key::ArrowUp } else { Key::ArrowDown };
+        let arrow = key_bytes(key, Modifiers::NONE, screen.application_cursor()).unwrap_or_default();
+        for _ in 0..notches.unsigned_abs() * LINES_PER_NOTCH as u32 {
+            out.extend(&arrow);
+        }
+        return out;
     }
-    term.scroll_rest += delta / cell_h;
-    let lines = term.scroll_rest.trunc();
-    term.scroll_rest -= lines;
-    if lines != 0.0 {
-        term.selection = None;
-    }
-    term.scroll = if lines > 0.0 {
-        term.scroll.saturating_add(lines as usize)
-    } else {
-        term.scroll.saturating_sub((-lines) as usize)
+    let button: u32 = if up { 64 } else { 65 };
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    let report = match screen.mouse_protocol_encoding() {
+        vt100::MouseProtocolEncoding::Sgr => format!("\x1b[<{button};{x};{y}M").into_bytes(),
+        vt100::MouseProtocolEncoding::Utf8 => {
+            let ch = |n: u32| char::from_u32(32 + n).unwrap_or(' ');
+            format!("\x1b[M{}{}{}", ch(button), ch(x), ch(y)).into_bytes()
+        }
+        vt100::MouseProtocolEncoding::Default => {
+            let byte = |n: u32| (32 + n.min(223)) as u8;
+            vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+        }
     };
+    for _ in 0..notches.unsigned_abs() {
+        out.extend(&report);
+    }
+    out
 }
 
 /// One galley per run of plain ASCII cells sharing a color; anything else (box drawing,
@@ -645,6 +696,39 @@ mod tests {
 
     fn k(key: Key, mods: Modifiers) -> Option<Vec<u8>> {
         key_bytes(key, mods, false)
+    }
+
+    fn screen_after(setup: &str) -> vt100::Parser {
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new(size(24), size(80), 100);
+        p.process(setup.as_bytes());
+        p
+    }
+
+    #[test]
+    fn the_wheel_reaches_a_fullscreen_program_in_the_form_it_asked_for() {
+        let plain = screen_after("");
+        assert!(!wheel_goes_to_program(plain.screen()), "a plain screen scrolls its history");
+
+        let sgr = screen_after("\x1b[?1049h\x1b[?1003h\x1b[?1006h");
+        assert!(wheel_goes_to_program(sgr.screen()));
+        assert_eq!(wheel_bytes(sgr.screen(), 2, (4, 9)), b"\x1b[<64;10;5M\x1b[<64;10;5M");
+        assert_eq!(wheel_bytes(sgr.screen(), -1, (0, 0)), b"\x1b[<65;1;1M");
+
+        let x10 = screen_after("\x1b[?1000h");
+        assert_eq!(wheel_bytes(x10.screen(), 1, (0, 2)), b"\x1b[M`#!");
+
+        let pager = screen_after("\x1b[?1049h\x1b[?1h");
+        assert!(wheel_goes_to_program(pager.screen()));
+        assert_eq!(wheel_bytes(pager.screen(), -1, (0, 0)), b"\x1bOB\x1bOB\x1bOB");
+    }
+
+    #[test]
+    fn wheel_steps_carry_the_remainder() {
+        let mut rest = 0.0;
+        assert_eq!(wheel_steps(&mut rest, 30.0, 20.0), 1);
+        assert_eq!(wheel_steps(&mut rest, 10.0, 20.0), 1);
+        assert_eq!(wheel_steps(&mut rest, -45.0, 20.0), -2);
     }
 
     #[test]
