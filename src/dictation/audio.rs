@@ -83,8 +83,10 @@ fn watch(mut child: Child, tx: mpsc::Sender<AudioChunk>) -> Recording {
                     pending.extend_from_slice(&buf[..n]);
                     let whole = pending.len() / 4 * 4;
                     let samples: Vec<f32> = pending[..whole]
-                        .chunks_exact(4)
-                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
                         .collect();
                     pending.drain(..whole);
                     if !samples.is_empty() && tx.send(AudioChunk::Samples(samples)).is_err() {
