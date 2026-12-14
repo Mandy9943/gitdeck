@@ -7,6 +7,7 @@ pub mod graph;
 pub mod icons;
 pub mod image_view;
 pub mod modals;
+pub mod search_highlight;
 pub mod sidebar;
 pub mod term_text;
 pub mod toolbar;
@@ -389,6 +390,15 @@ pub struct OpenTab {
     pub search_query: String,
     pub search_matches: Vec<usize>,
     pub search_idx: usize,
+    /// What the matches were computed against (see `search_key`); Diff counts rows,
+    /// Edit/Preview byte offsets.
+    pub search_key: (TabMode, usize),
+    /// A jump whose estimated position showed no match; retried once with fresh layout.
+    pub search_jump_retry: Option<usize>,
+    /// Content-space y of the current match in Edit/Preview, which have no rows to jump to.
+    pub search_target_y: Option<f32>,
+    /// Content height of the last Edit/Preview frame, to turn a match's line into a scroll offset.
+    pub search_content_h: f32,
 }
 
 impl OpenTab {
@@ -441,6 +451,10 @@ impl OpenTab {
             search_query: String::new(),
             search_matches: Vec::new(),
             search_idx: 0,
+            search_key: (TabMode::Diff, 0),
+            search_jump_retry: None,
+            search_target_y: None,
+            search_content_h: 0.0,
         }
     }
 
@@ -453,6 +467,20 @@ impl OpenTab {
             .as_ref()
             .map(|e| e.text.as_str())
             .or(self.preview_text.as_deref())
+    }
+
+    /// Changes when the searched content does: the mode, or the length of its text.
+    /// An edit that keeps the length is missed, which only leaves a stale count.
+    pub fn search_key(&self) -> (TabMode, usize) {
+        let len = match self.mode {
+            TabMode::Edit => self.editor.as_ref().map_or(0, |e| e.text.len()),
+            TabMode::Preview => self.markdown_source().map_or(0, str::len),
+            TabMode::Diff => self
+                .doc
+                .as_ref()
+                .map_or(0, |d| d.rows.len() + d.inline_rows.len()),
+        };
+        (self.mode, len)
     }
 
     pub fn is_dirty(&self) -> bool {

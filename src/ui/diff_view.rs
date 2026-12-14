@@ -10,6 +10,7 @@ use crate::highlight;
 use crate::theme;
 use crate::ui::editor_view;
 use crate::ui::image_view;
+use crate::ui::search_highlight;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::agent_view;
 use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
@@ -56,6 +57,9 @@ pub fn show_central_area(
 
             // 3) Optional search bar (Ctrl+F)
             if tab.search_open {
+                if tab.search_key != tab.search_key() {
+                    recompute_search_matches(tab, split_diff);
+                }
                 show_search_bar(ui, tab, split_diff);
             }
 
@@ -153,6 +157,11 @@ pub fn show_central_area(
                 return;
             }
 
+            let search_query = if tab.search_open { tab.search_query.as_str() } else { "" };
+            let current_match = tab
+                .search_open
+                .then(|| tab.search_matches.get(tab.search_idx).copied())
+                .flatten();
             if split_diff {
                 show_split_diff(
                     ui,
@@ -161,7 +170,8 @@ pub fn show_central_area(
                     &tab.left_highlighted,
                     &tab.right_highlighted,
                     &mut tab.scroll_to_row,
-                    &tab.search_query,
+                    search_query,
+                    current_match,
                     font_size,
                     h_scroll,
                 );
@@ -173,7 +183,8 @@ pub fn show_central_area(
                     &tab.left_highlighted,
                     &tab.right_highlighted,
                     &mut tab.scroll_to_row,
-                    &tab.search_query,
+                    search_query,
+                    current_match,
                     font_size,
                     h_scroll,
                 );
@@ -611,11 +622,24 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
         .map(|dir| format!("file://{}/", dir.display()))
         .unwrap_or_else(|| "file://".to_owned());
     let cache = &mut tab.preview_cache;
+    let needle = search_highlight::search_needle(tab.search_open, &tab.search_query);
+    let target_y = &mut tab.search_target_y;
+    let retry = &mut tab.search_jump_retry;
 
-    ScrollArea::vertical()
+    let mut scroll = ScrollArea::vertical()
         .id_salt(("markdown_preview", tab.id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .auto_shrink([false, false]);
+    let fresh_jump = tab.scroll_to_row.take();
+    let jump = fresh_jump.or(retry.take());
+    if let Some(offset) = jump {
+        let y = search_highlight::line_fraction(text, offset) * tab.search_content_h;
+        *target_y = Some(y);
+        scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));
+    }
+
+    let output = scroll.show(ui, |ui| {
+            let origin = ui.max_rect().top();
+            let slot = search_highlight::begin(ui);
             Frame::NONE
                 .inner_margin(Margin::symmetric(24, 16))
                 .show(ui, |ui| {
@@ -641,8 +665,13 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
                         .max_image_width(Some(860))
                         .show(ui, cache, text);
                 });
+            if !search_highlight::follow_current(ui, slot, &needle, origin, target_y, jump.is_some()) {
+                *retry = fresh_jump;
+            }
         });
+    tab.search_content_h = output.content_size.y;
 }
+
 
 fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
     Frame::NONE
@@ -658,6 +687,7 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
                 );
                 if resp.changed() {
                     recompute_search_matches(tab, split_diff);
+                    tab.search_idx = 0;
                     if let Some(&first) = tab.search_matches.first() {
                         tab.scroll_to_row = Some(first);
                     }
@@ -703,11 +733,32 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
 }
 
 pub fn recompute_search_matches(tab: &mut OpenTab, split_diff: bool) {
+    if tab.search_key.0 != tab.mode {
+        // A pending jump holds a row index in Diff and a byte offset otherwise.
+        tab.scroll_to_row = None;
+        tab.search_jump_retry = None;
+    }
+    tab.search_key = tab.search_key();
     tab.search_matches.clear();
-    tab.search_idx = 0;
-    let needle = tab.search_query.trim().to_ascii_lowercase();
+    tab.search_target_y = None;
+    let needle = search_highlight::search_needle(true, &tab.search_query);
     if needle.is_empty() {
         return;
+    }
+    match tab.mode {
+        TabMode::Edit => {
+            if let Some(editor) = &tab.editor {
+                tab.search_matches = search_highlight::text_matches(&editor.text, &needle);
+            }
+            return;
+        }
+        TabMode::Preview => {
+            if let Some(text) = tab.markdown_source() {
+                tab.search_matches = search_highlight::text_matches(text, &needle);
+            }
+            return;
+        }
+        TabMode::Diff => {}
     }
     let Some(doc) = &tab.doc else {
         return;
@@ -765,11 +816,12 @@ fn show_split_diff(
     right_hl: &[Vec<(Color32, String)>],
     scroll_to_row: &mut Option<usize>,
     search_query: &str,
+    current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
 ) {
     let row_height = (font_size + 5.0).ceil();
-    let needle = search_query.trim().to_ascii_lowercase();
+    let needle = search_highlight::search_needle(true, search_query);
 
     handle_horizontal_scroll(ui, h_scroll);
 
@@ -810,6 +862,7 @@ fn show_split_diff(
                 row.left.as_ref(),
                 left_hl,
                 &needle,
+                current_match == Some(idx),
                 font_size,
                 *h_scroll,
             );
@@ -826,6 +879,7 @@ fn show_split_diff(
                 row.right.as_ref(),
                 right_hl,
                 &needle,
+                current_match == Some(idx),
                 font_size,
                 *h_scroll,
             );
@@ -851,6 +905,7 @@ fn paint_split_side(
     side: Option<&DiffSideLine>,
     hl_lines: &[Vec<(Color32, String)>],
     needle_lower: &str,
+    is_current_row: bool,
     font_size: f32,
     h_scroll: f32,
 ) {
@@ -915,12 +970,10 @@ fn paint_split_side(
     let job = highlight::build_diff_line_job(hl_tokens, &line.spans, font_size, emph_bg);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let code_painter = painter.with_clip_rect(code_rect);
-    let text_y = code_rect.center().y - galley.size().y * 0.5;
-    code_painter.galley(
-        pos2(code_rect.left() - h_scroll, text_y),
-        galley,
-        theme::TEXT_PRIMARY,
-    );
+    let text_pos = pos2(code_rect.left() - h_scroll, code_rect.center().y - galley.size().y * 0.5);
+    let hits = search_highlight::galley_matches(&galley, text_pos, needle_lower, code_rect);
+    search_highlight::paint_hits(&code_painter, &hits, is_current_row);
+    code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -932,11 +985,12 @@ fn show_inline_diff(
     right_hl: &[Vec<(Color32, String)>],
     scroll_to_row: &mut Option<usize>,
     search_query: &str,
+    current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
 ) {
     let row_height = (font_size + 5.0).ceil();
-    let needle = search_query.trim().to_ascii_lowercase();
+    let needle = search_highlight::search_needle(true, search_query);
 
     handle_horizontal_scroll(ui, h_scroll);
 
@@ -1044,12 +1098,10 @@ fn show_inline_diff(
             let job = highlight::build_diff_line_job(hl_tokens, &row.spans, font_size, emph_bg);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let code_painter = painter.with_clip_rect(code_rect);
-            let text_y = code_rect.center().y - galley.size().y * 0.5;
-            code_painter.galley(
-                pos2(code_rect.left() - *h_scroll, text_y),
-                galley,
-                theme::TEXT_PRIMARY,
-            );
+            let text_pos = pos2(code_rect.left() - *h_scroll, code_rect.center().y - galley.size().y * 0.5);
+            let hits = search_highlight::galley_matches(&galley, text_pos, &needle, code_rect);
+            search_highlight::paint_hits(&code_painter, &hits, current_match == Some(idx));
+            code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
 
             if resp.secondary_clicked() {
                 let line_text: String = row.spans.iter().map(|s| s.text.as_str()).collect();

@@ -1,6 +1,7 @@
 use egui::{CornerRadius, FontId, Frame, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui};
 
 use crate::theme;
+use crate::ui::search_highlight;
 use crate::ui::{OpenTab, UiCommand};
 
 pub fn show_editor_view(
@@ -11,6 +12,12 @@ pub fn show_editor_view(
     commands: &mut Vec<UiCommand>,
 ) {
     let file_path = tab.source.file_path().to_owned();
+    let needle = search_highlight::search_needle(tab.search_open, &tab.search_query);
+    let fresh_jump = tab.scroll_to_row.take();
+    let jump = fresh_jump.or(tab.search_jump_retry.take());
+    let retry = &mut tab.search_jump_retry;
+    let target_y = &mut tab.search_target_y;
+    let content_h = &mut tab.search_content_h;
     let Some(editor) = tab.editor.as_mut() else {
         ui.centered_and_justified(|ui| {
             ui.label(
@@ -67,10 +74,16 @@ pub fn show_editor_view(
         .fill(theme::BG_EDITOR)
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
-            ScrollArea::both()
+            let mut scroll = ScrollArea::both()
                 .id_salt(("editor_scroll", tab.id))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .auto_shrink([false, false]);
+            if let Some(offset) = jump {
+                let y = search_highlight::line_fraction(&editor.text, offset) * *content_h;
+                *target_y = Some(y);
+                scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));
+            }
+            let output = scroll.show(ui, |ui| {
+                    let origin = ui.max_rect().top();
                     let text_changed = ui
                         .horizontal_top(|ui| {
                             Frame::NONE
@@ -96,6 +109,7 @@ pub fn show_editor_view(
                                     cache.layout_cached(ui, &file_path, buf.as_str(), font_size)
                                 };
 
+                            let slot = search_highlight::begin(ui);
                             let resp = ui.add_sized(
                                 [avail_w, ui.available_height().max(360.0)],
                                 TextEdit::multiline(text_buf)
@@ -106,6 +120,17 @@ pub fn show_editor_view(
                                     .frame(Frame::NONE)
                                     .layouter(&mut layouter),
                             );
+                            let found = search_highlight::follow_current(
+                                ui,
+                                slot,
+                                &needle,
+                                origin,
+                                target_y,
+                                jump.is_some(),
+                            );
+                            if !found {
+                                *retry = fresh_jump;
+                            }
                             resp.changed()
                         })
                         .inner;
@@ -115,5 +140,6 @@ pub fn show_editor_view(
                         editor.rebuild_gutter();
                     }
                 });
+            *content_h = output.content_size.y;
         });
 }

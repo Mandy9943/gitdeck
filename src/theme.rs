@@ -58,6 +58,9 @@ pub const DIFF_SPACER_HATCH: Color32 = Color32::from_rgb(0x1E, 0x25, 0x22);
 pub const DIFF_GUTTER_ADD: Color32 = Color32::from_rgb(0x3F, 0xA7, 0x56);
 pub const DIFF_GUTTER_DEL: Color32 = Color32::from_rgb(0xC2, 0x50, 0x4A);
 pub const DIFF_SEARCH_MATCH: Color32 = Color32::from_rgb(0x4A, 0x3C, 0x14);
+pub const SEARCH_HIT: Color32 = Color32::from_rgb(0x8A, 0x6A, 0x12);
+pub const SEARCH_HIT_CURRENT: Color32 = Color32::from_rgb(0xD9, 0x7A, 0x1A);
+pub const SEARCH_HIT_CURRENT_BORDER: Color32 = Color32::from_rgb(0xFF, 0xD2, 0x6A);
 
 pub const GRAPH_LANE_COLORS: [Color32; 8] = [
     Color32::from_rgb(0xE0, 0x86, 0x38), // orange (main/develop)
