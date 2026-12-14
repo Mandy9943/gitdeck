@@ -81,7 +81,7 @@ proceso hijo descrito más abajo.
 Cesar activa el dictado en la pestaña de agente X
   └─ ¿el modelo está en disco? no → modal de descarga (ver más abajo)
   └─ GitDeck lanza `gitdeck --dictate <dir-del-modelo>` (o reusa el hijo, si vive)
-        hijo: micrófono (cpal) → 16 kHz mono → VAD Silero → frase → Parakeet
+        hijo: micrófono (pw-record) → 16 kHz mono → VAD Silero → frase → Parakeet
         hijo → stdout: una línea JSON por evento
   └─ GitDeck lee stdout en un hilo → evento a la UI
         frase → reemplazos de vocabulario → `TermState::paste` en la pestaña X
@@ -104,8 +104,10 @@ Cesar desactiva el dictado
   - `{"ev":"text","text":"…"}`
   - `{"ev":"idle"}` cuando terminó de vaciar después de un `stop`.
   - `{"ev":"error","msg":"…"}`
-- **Audio:** `cpal` con el dispositivo de entrada por defecto, a la frecuencia
-  nativa del dispositivo, remuestreado a 16 kHz mono.
+- **Audio:** el grabador del sistema, `pw-record` (o `arecord` si no hay
+  PipeWire), pedido directamente en 16 kHz mono f32 por stdout. Así compilar
+  GitDeck no necesita headers de audio ni `pkg-config` (antes `cpal` los
+  pedía). Si el grabador termina solo, el hijo emite `error`.
 - **Corte en frases:** el VAD Silero de sherpa-onnx (`silero_vad.onnx`, ~2 MB,
   se baja junto con el modelo). Cada segmento de voz que cierra el VAD se
   decodifica con el reconocedor offline de Parakeet. Los segmentos muy largos
@@ -114,7 +116,7 @@ Cesar desactiva el dictado
 - **Arranque sin interfaz:** en modo `--dictate` no se inicializa eframe ni
   ninguna conexión al display.
 - **Micrófono:** solo el dispositivo de entrada por defecto. En Ubuntu con
-  PipeWire se llega a él por la capa ALSA de PipeWire.
+  PipeWire lo elige PipeWire.
 - **Hilos:** `num_threads = 2` por defecto, para dejar el resto del CPU a los
   otros programas.
 - **Inactividad:** el hijo termina a los 60 s de **su último `stop`** si no
@@ -189,8 +191,8 @@ Cesar desactiva el dictado
 
 ### Build
 
-- Nuevas dependencias: `sherpa-onnx` (estático) y `cpal`. `cpal` necesita
-  `libasound2-dev` al compilar. El binario crece unos 20 MB por onnxruntime.
+- Nueva dependencia: `sherpa-onnx` (estático). En tiempo de ejecución usa
+  `pw-record` o `arecord` del sistema. El binario crece unos 20 MB por onnxruntime.
 - Si `sherpa-onnx-sys` baja binarios precompilados durante el build, se
   documenta en el README.
 

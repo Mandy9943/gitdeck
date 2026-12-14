@@ -21,7 +21,7 @@ Ultra-lightweight native Rust desktop application (`eframe` / `egui` + `glow`) f
 
 ## Build & Run
 
-Voice dictation records through ALSA, so building needs its headers (`sudo apt install libasound2-dev` on Ubuntu/Debian). The `sherpa-onnx` crate downloads its prebuilt static speech libraries from the [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) GitHub releases during the first build.
+Voice dictation records with the system's `pw-record` (PipeWire, default on Ubuntu 22.10+), or `arecord` (`alsa-utils`) when PipeWire is missing; building needs no audio headers. The `sherpa-onnx` crate downloads its prebuilt static speech libraries from the [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) GitHub releases during the first build.
 
 ```bash
 cd gitdeck

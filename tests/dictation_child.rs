@@ -84,12 +84,3 @@ fn spanish_wav_becomes_text_through_vad_and_engine() {
     }
     assert!(text.split_whitespace().count() >= 3, "texto: {text}");
 }
-
-#[test]
-fn start_without_device_emits_error() {
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let err = gitdeck::dictation::audio::open_input(Some("dispositivo-que-no-existe"), tx)
-        .err()
-        .expect("un micrófono inexistente no puede abrirse");
-    assert!(err.contains("dispositivo-que-no-existe"), "{err}");
-}

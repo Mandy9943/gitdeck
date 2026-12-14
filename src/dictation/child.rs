@@ -8,10 +8,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sherpa_onnx::LinearResampler;
-
-use super::audio::{AudioChunk, open_input};
-use super::engine::{ParakeetEngine, SAMPLE_RATE, Segmenter, Transcriber};
+use super::audio::{AudioChunk, Recording, open_input};
+use super::engine::{ParakeetEngine, Segmenter, Transcriber};
 use super::protocol::{ChildCommand, ChildEvent};
 
 pub const IDLE_EXIT: Duration = Duration::from_secs(60);
@@ -21,9 +19,8 @@ const VAD_FILE: &str = "silero_vad.onnx";
 
 struct Listening {
     /// Kept only to keep the microphone open; `None` in tests.
-    _stream: Option<cpal::Stream>,
+    _recording: Option<Recording>,
     audio: mpsc::Receiver<AudioChunk>,
-    resampler: LinearResampler,
 }
 
 pub fn run_child(
@@ -67,7 +64,7 @@ pub fn run_child(
             }
             Ok(Some(ChildCommand::Stop)) => {
                 if let Some(l) = listening.take() {
-                    let rest = drain(&l, true).unwrap_or_default();
+                    let rest = drain(&l).unwrap_or_default();
                     drop(l);
                     let mut segments = segmenter.push(&rest);
                     segments.extend(segmenter.flush());
@@ -84,7 +81,7 @@ pub fn run_child(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if let Some(l) = &listening {
-            let (segments, failure) = match drain(l, false) {
+            let (segments, failure) = match drain(l) {
                 Ok(samples) => (segmenter.push(&samples), None),
                 Err(msg) => (segmenter.flush(), Some(msg)),
             };
@@ -123,18 +120,15 @@ fn read_commands(input: impl BufRead + Send + 'static) -> mpsc::Receiver<Option<
 
 fn start_listening() -> Result<Listening, String> {
     let (tx, audio) = mpsc::channel();
-    let (stream, rate) = open_input(None, tx)?;
-    let resampler = LinearResampler::create(rate as i32, SAMPLE_RATE)
-        .ok_or_else(|| format!("cannot resample the microphone's {rate} Hz"))?;
+    let recording = open_input(tx)?;
     Ok(Listening {
-        _stream: Some(stream),
+        _recording: Some(recording),
         audio,
-        resampler,
     })
 }
 
 /// The audio captured since the last call, at 16 kHz.
-fn drain(l: &Listening, flush: bool) -> Result<Vec<f32>, String> {
+fn drain(l: &Listening) -> Result<Vec<f32>, String> {
     let mut raw = Vec::new();
     for chunk in l.audio.try_iter() {
         match chunk {
@@ -142,7 +136,7 @@ fn drain(l: &Listening, flush: bool) -> Result<Vec<f32>, String> {
             AudioChunk::Failed(msg) => return Err(msg),
         }
     }
-    Ok(l.resampler.resample(&raw, flush))
+    Ok(raw)
 }
 
 fn emit_texts(
@@ -172,14 +166,13 @@ mod tests {
     fn a_microphone_failure_mid_session_surfaces_as_an_error() {
         let (tx, audio) = mpsc::channel();
         let listening = Listening {
-            _stream: None,
+            _recording: None,
             audio,
-            resampler: LinearResampler::create(48_000, SAMPLE_RATE).unwrap(),
         };
         tx.send(AudioChunk::Samples(vec![0.0; 480])).unwrap();
         tx.send(AudioChunk::Failed("device unplugged".into()))
             .unwrap();
-        let err = drain(&listening, false).unwrap_err();
+        let err = drain(&listening).unwrap_err();
         assert!(err.contains("device unplugged"), "{err}");
     }
 }
