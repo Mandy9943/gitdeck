@@ -69,10 +69,14 @@ impl DictationService {
     }
 
     pub fn poll(&mut self) -> Vec<ServiceEvent> {
-        self.running
-            .as_ref()
-            .map(|r| r.events.try_iter().collect())
-            .unwrap_or_default()
+        let Some(running) = self.running.as_mut() else {
+            return Vec::new();
+        };
+        let events: Vec<ServiceEvent> = running.events.try_iter().collect();
+        if events.contains(&ServiceEvent::Exited) {
+            let _ = running.child.wait();
+        }
+        events
     }
 
     fn send(&mut self, cmd: ChildCommand) -> Result<(), String> {
@@ -172,6 +176,16 @@ mod tests {
             *e == ServiceEvent::Child(ChildEvent::Text("hola".into()))
         });
         assert_eq!(evs[0], ServiceEvent::Child(ChildEvent::Ready));
+    }
+
+    #[test]
+    fn exited_child_is_reaped() {
+        let mut svc = service_with_script("reap", r#"read l; exit 0"#);
+        svc.start().unwrap();
+        let pid = svc.running.as_ref().unwrap().child.id();
+        poll_until(&mut svc, |e| *e == ServiceEvent::Exited);
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        assert!(!state.contains(") Z "), "child left as a zombie: {state}");
     }
 
     #[test]
