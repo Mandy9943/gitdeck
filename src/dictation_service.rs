@@ -28,6 +28,8 @@ struct Running {
 
 pub struct DictationService {
     program: PathBuf,
+    /// Arguments before `--dictate`; empty in the app, a shell script in tests.
+    leading_args: Vec<String>,
     model_dir: PathBuf,
     running: Option<Running>,
     repaint: Option<Context>,
@@ -37,6 +39,7 @@ impl DictationService {
     pub fn new(program: PathBuf, model_dir: PathBuf) -> Self {
         Self {
             program,
+            leading_args: Vec::new(),
             model_dir,
             running: None,
             repaint: None,
@@ -90,6 +93,7 @@ impl DictationService {
 
     fn spawn(&self) -> Result<Running, String> {
         let mut child = Command::new(&self.program)
+            .args(&self.leading_args)
             .arg("--dictate")
             .arg(&self.model_dir)
             .stdin(Stdio::piped())
@@ -134,17 +138,14 @@ impl DictationService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    fn service_with_script(name: &str, body: &str) -> DictationService {
-        let dir =
-            std::env::temp_dir().join(format!("gitdeck-dictsvc-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("child.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        DictationService::new(script, dir)
+    /// Runs `body` with `sh -c` rather than writing it to a file: a file written while
+    /// another test forks can fail to exec with "Text file busy".
+    fn service_with_script(body: &str) -> DictationService {
+        let mut svc = DictationService::new(PathBuf::from("/bin/sh"), PathBuf::from("/unused"));
+        svc.leading_args = vec!["-c".into(), body.into(), "child".into()];
+        svc
     }
 
     fn poll_until(
@@ -168,7 +169,6 @@ mod tests {
     #[test]
     fn events_from_child_reach_poll() {
         let mut svc = service_with_script(
-            "events",
             r#"read l; echo '{"ev":"ready"}'; echo '{"ev":"text","text":"hola"}'; read l"#,
         );
         svc.start().unwrap();
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn exited_child_is_reaped() {
-        let mut svc = service_with_script("reap", r#"read l; exit 0"#);
+        let mut svc = service_with_script(r#"read l; exit 0"#);
         svc.start().unwrap();
         let pid = svc.running.as_ref().unwrap().child.id();
         poll_until(&mut svc, |e| *e == ServiceEvent::Exited);
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn unexpected_exit_reports_error_and_allows_restart() {
-        let mut svc = service_with_script("exit", r#"read l; echo '{"ev":"listening"}'; exit 3"#);
+        let mut svc = service_with_script(r#"read l; echo '{"ev":"listening"}'; exit 3"#);
         svc.start().unwrap();
         poll_until(&mut svc, |e| *e == ServiceEvent::Exited);
         assert!(!svc.is_running());
