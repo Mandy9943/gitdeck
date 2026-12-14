@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::CreationContext;
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke};
 
-use gitdeck::herdr::model::{AgentState, Terminal, agents_by_repo};
+use gitdeck::herdr::model::{AgentState, ChildTabs, Terminal, agents_by_repo};
 
 use crate::config::AppConfig;
 use crate::docker_service::{DockerEvent, DockerHandle};
@@ -65,6 +65,7 @@ pub struct GitDeckApp {
     herdr_terminals: Vec<Terminal>,
     herdr_agents: HashMap<PathBuf, Vec<Terminal>>,
     agent_watch: AgentWatch,
+    child_tabs: ChildTabs,
 }
 
 impl GitDeckApp {
@@ -115,6 +116,7 @@ impl GitDeckApp {
             herdr_terminals: Vec::new(),
             herdr_agents: HashMap::new(),
             agent_watch: AgentWatch::default(),
+            child_tabs: ChildTabs::default(),
             config,
         };
 
@@ -273,15 +275,60 @@ impl GitDeckApp {
         }
     }
 
-    fn open_agent_tab(&mut self, address: String) {
-        if let Some(idx) = self
-            .tabs
+    fn agent_tab_index(&self, address: &str) -> Option<usize> {
+        self.tabs
             .iter()
             .position(|t| t.agent.as_ref().is_some_and(|a| a.address == address))
-        {
+    }
+
+    fn open_agent_tab(&mut self, address: String) {
+        if let Some(idx) = self.agent_tab_index(&address) {
             self.active_tab = Some(idx);
             return;
         }
+        let tab = self.new_agent_tab(address);
+        self.tabs.push(tab);
+        self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    /// Opens an agent that `parent` started right after the parent's tab (and its other
+    /// children's), leaving the tab the user is looking at in front.
+    fn open_child_agent_tab(&mut self, address: String, parent: &str) {
+        if self.agent_tab_index(&address).is_some() {
+            return;
+        }
+        let Some(parent_idx) = self.agent_tab_index(parent) else {
+            return;
+        };
+        let parent_of = |addr: &str| {
+            self.herdr_terminals
+                .iter()
+                .find(|t| t.address == addr)
+                .and_then(|t| t.parent.as_deref())
+        };
+        let at = self
+            .tabs
+            .iter()
+            .enumerate()
+            .skip(parent_idx + 1)
+            .take_while(|(_, t)| {
+                t.agent
+                    .as_ref()
+                    .is_some_and(|a| parent_of(&a.address) == Some(parent))
+            })
+            .last()
+            .map_or(parent_idx, |(i, _)| i)
+            + 1;
+        let tab = self.new_agent_tab(address);
+        self.tabs.insert(at, tab);
+        if let Some(active) = self.active_tab.as_mut()
+            && *active >= at
+        {
+            *active += 1;
+        }
+    }
+
+    fn new_agent_tab(&mut self, address: String) -> OpenTab {
         let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
         let title = terminal.map_or(address.clone(), |t| t.tab_title().to_owned());
         let (repo_root, repo_name) = self
@@ -306,8 +353,7 @@ impl GitDeckApp {
         tab.subtitle = "Herdr agent".to_owned();
         tab.loading = false;
         tab.agent = Some(AgentTabState::new(address));
-        self.tabs.push(tab);
-        self.active_tab = Some(self.tabs.len() - 1);
+        tab
     }
 
     fn paste_into_agent(&mut self, address: &str, paths: &[PathBuf]) {
@@ -406,6 +452,17 @@ impl GitDeckApp {
                     self.agent_watch.apply(&mut terminals);
                     self.herdr_terminals = terminals;
                     self.regroup_agents();
+                    let with_tab: HashSet<String> = self
+                        .tabs
+                        .iter()
+                        .filter_map(|t| t.agent.as_ref().map(|a| a.address.clone()))
+                        .collect();
+                    let children = self
+                        .child_tabs
+                        .to_open(&self.herdr_terminals, |a| with_tab.contains(a));
+                    for (child, parent) in children {
+                        self.open_child_agent_tab(child, &parent);
+                    }
                 }
                 HerdrEvent::Done { label } => self.push_toast(label, None, false),
                 HerdrEvent::Error { text } => self.push_toast(text, None, true),
