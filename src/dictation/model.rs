@@ -20,6 +20,8 @@ pub struct ModelSpec {
     /// The folder the archive unpacks into.
     pub archive_root: &'static str,
     pub archive_bytes: u64,
+    /// A download that makes no progress for this long is abandoned.
+    pub stall_seconds: u64,
     /// Files inside the archive that must match their hash.
     pub files: &'static [ModelFile],
     /// Loose files fetched on their own, by URL.
@@ -31,6 +33,7 @@ pub const PARAKEET_V3: ModelSpec = ModelSpec {
     archive_url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
     archive_root: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
     archive_bytes: 488_251_891,
+    stall_seconds: 30,
     files: &[
         ModelFile {
             name: "encoder.int8.onnx",
@@ -105,7 +108,7 @@ fn fetch_into(
     fs::create_dir_all(partial).map_err(|e| format!("cannot create {}: {e}", partial.display()))?;
 
     let archive = partial.join("archive.tar.bz2");
-    curl(spec.archive_url, &archive, |done| {
+    curl(spec.archive_url, &archive, spec.stall_seconds, |done| {
         progress(DownloadProgress::Bytes {
             done,
             total: spec.archive_bytes,
@@ -123,7 +126,7 @@ fn fetch_into(
 
     let unpacked = partial.join(spec.archive_root);
     for (url, file) in spec.extra {
-        curl(url, &unpacked.join(file.name), |_| {})?;
+        curl(url, &unpacked.join(file.name), spec.stall_seconds, |_| {})?;
     }
 
     progress(DownloadProgress::Verifying);
@@ -146,10 +149,13 @@ fn fetch_into(
     Ok(installed)
 }
 
-/// Runs `curl` and reports the bytes written so far every 250 ms.
-fn curl(url: &str, dest: &Path, on_bytes: impl Fn(u64)) -> Result<(), String> {
+/// Runs `curl` and reports the bytes written so far every 250 ms. It gives up when
+/// under 1 KB/s arrives for `stall_seconds`, so a dead connection never hangs.
+fn curl(url: &str, dest: &Path, stall_seconds: u64, on_bytes: impl Fn(u64)) -> Result<(), String> {
+    let stall = stall_seconds.to_string();
     let mut child = Command::new("curl")
-        .args(["-fsSL", "-o"])
+        .args(["-fsSL", "--connect-timeout", &stall])
+        .args(["--speed-limit", "1024", "--speed-time", &stall, "-o"])
         .arg(dest)
         .arg(url)
         .stdin(Stdio::null())
@@ -276,6 +282,7 @@ mod tests {
             archive_url: leak(url),
             archive_root: "fixture-root",
             archive_bytes: fs::metadata(&archive).unwrap().len(),
+            stall_seconds: 30,
             files,
             extra,
         };
@@ -291,6 +298,22 @@ mod tests {
         assert_eq!(installed_dir(&spec, &root), Some(dir.clone()));
         assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha");
         assert!(dir.join("vad.onnx").exists());
+    }
+
+    #[test]
+    fn stalled_download_gives_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let _held: Vec<_> = listener.incoming().take(1).collect();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        });
+        let url = format!("http://{addr}/model.tar.bz2");
+        let (mut spec, root) = fixture_spec("stall", false, Some(&url));
+        spec.stall_seconds = 2;
+        let started = std::time::Instant::now();
+        assert!(download(&spec, &root, &|_| {}).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
     }
 
     #[test]
