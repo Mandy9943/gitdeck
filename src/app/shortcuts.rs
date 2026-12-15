@@ -15,6 +15,10 @@ pub enum GlobalShortcut {
     FocusSide(Side),
     MoveTab,
     NextAgent,
+    /// Opens the dialog for a new agent in the active repository, else the workspace.
+    NewAgent,
+    /// Opens the agent at this place (from 0) of the sidebar's agent list.
+    JumpToAgent(usize),
     ToggleSidebar,
     ToggleMaximized,
     NewTerminal,
@@ -23,8 +27,26 @@ pub enum GlobalShortcut {
     SearchWorkspace,
 }
 
+const AGENT_DIGITS: [Key; 9] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+];
+
 impl GlobalShortcut {
     fn for_key(key: Key, modifiers: Modifiers) -> Option<Self> {
+        if modifiers.matches_exact(Modifiers::ALT) {
+            return AGENT_DIGITS
+                .iter()
+                .position(|k| *k == key)
+                .map(Self::JumpToAgent);
+        }
         if modifiers.matches_exact(Modifiers::COMMAND) {
             return match key {
                 Key::Tab => Some(Self::NextTab),
@@ -41,6 +63,7 @@ impl GlobalShortcut {
             Key::Tab => Some(Self::PreviousTab),
             Key::M => Some(Self::MoveTab),
             Key::A => Some(Self::NextAgent),
+            Key::N => Some(Self::NewAgent),
             Key::B => Some(Self::ToggleSidebar),
             Key::Enter => Some(Self::ToggleMaximized),
             // Rather than Ctrl+`: the backtick is a dead key on Spanish layouts.
@@ -80,6 +103,15 @@ pub fn take_global_shortcuts(ctx: &egui::Context) -> Vec<GlobalShortcut> {
             }
             false
         });
+        // Alt+digit also arrives as the digit typed as text: that must not reach the
+        // terminal or editor either.
+        for shortcut in &taken {
+            if let GlobalShortcut::JumpToAgent(index) = shortcut {
+                let digit = (index + 1).to_string();
+                i.events
+                    .retain(|event| !matches!(event, Event::Text(text) if *text == digit));
+            }
+        }
     });
     taken
 }
@@ -135,6 +167,23 @@ impl GitDeckApp {
                 }
             }
             GlobalShortcut::NextAgent => self.show_next_agent(),
+            GlobalShortcut::NewAgent => {
+                let folder = self.active_repo_root.clone();
+                if let Some(folder) = folder.or_else(|| self.workspace.clone()) {
+                    commands.push(UiCommand::OpenNewAgentModal(folder));
+                }
+            }
+            GlobalShortcut::JumpToAgent(index) => {
+                let list = sidebar::terminal_list(
+                    &self.repos,
+                    self.workspace.as_deref(),
+                    &self.herdr_agents,
+                );
+                if let Some((agent, _)) = list.agents.get(index) {
+                    let address = agent.address.clone();
+                    self.open_agent_tab(address);
+                }
+            }
             GlobalShortcut::ToggleSidebar => commands.push(UiCommand::ToggleSidebar),
             GlobalShortcut::ToggleMaximized => self.panes.toggle_maximized(),
             GlobalShortcut::NewTerminal => {
@@ -275,6 +324,47 @@ mod tests {
         let (taken, left) = take_from(&ctx, &held);
         assert_eq!(taken, vec![GlobalShortcut::NextTab]);
         assert!(left.is_empty(), "a repeat does not leak either");
+    }
+
+    #[test]
+    fn agent_shortcuts_are_taken_from_a_terminal() {
+        let ctx = egui::Context::default();
+        let pressed = [
+            press(Key::N, CTRL_SHIFT),
+            press(Key::Num1, Modifiers::ALT),
+            press(Key::Num9, Modifiers::ALT),
+        ];
+        let (taken, left) = take_from(&ctx, &pressed);
+        assert_eq!(
+            taken,
+            vec![
+                GlobalShortcut::NewAgent,
+                GlobalShortcut::JumpToAgent(0),
+                GlobalShortcut::JumpToAgent(8),
+            ]
+        );
+        assert!(left.is_empty());
+        let not_ours = [
+            press(Key::Num0, Modifiers::ALT),
+            press(Key::Num1, Modifiers::NONE),
+            press(Key::Num1, Modifiers::ALT | Modifiers::SHIFT),
+        ];
+        let (taken, left) = take_from(&ctx, &not_ours);
+        assert!(taken.is_empty());
+        assert_eq!(left.len(), not_ours.len(), "they reach the terminal");
+    }
+
+    #[test]
+    fn alt_digit_drops_the_typed_digit_too() {
+        let ctx = egui::Context::default();
+        let pressed = [
+            press(Key::Num2, Modifiers::ALT),
+            Event::Text("2".to_owned()),
+            Event::Text("x".to_owned()),
+        ];
+        let (taken, left) = take_from(&ctx, &pressed);
+        assert_eq!(taken, vec![GlobalShortcut::JumpToAgent(1)]);
+        assert_eq!(left, vec![Event::Text("x".to_owned())]);
     }
 
     #[test]

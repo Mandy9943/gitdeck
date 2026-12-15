@@ -556,15 +556,15 @@ fn show_terminals_panel(
                             });
                         });
                     }
-                    for (terminal, place) in &list.agents {
-                        show_terminal_row(ui, terminal, place, commands);
+                    for (index, (terminal, place)) in list.agents.iter().enumerate() {
+                        show_terminal_row(ui, terminal, place, Some(index), commands);
                     }
                     if !list.terminals.is_empty() {
                         let count = list.terminals.len();
                         ui.label(section_label(format!("TERMINALS · {count}")));
                     }
                     for (terminal, place) in &list.terminals {
-                        show_terminal_row(ui, terminal, place, commands);
+                        show_terminal_row(ui, terminal, place, None, commands);
                     }
                 });
         });
@@ -587,7 +587,14 @@ fn show_notifications_bell(ui: &mut Ui, on: bool, commands: &mut Vec<UiCommand>)
     }
 }
 
-fn show_terminal_row(ui: &mut Ui, terminal: &Terminal, place: &str, commands: &mut Vec<UiCommand>) {
+/// `index` is the agent's place in the list: Alt+1…9 opens the first nine.
+fn show_terminal_row(
+    ui: &mut Ui,
+    terminal: &Terminal,
+    place: &str,
+    index: Option<usize>,
+    commands: &mut Vec<UiCommand>,
+) {
     let state = terminal.agent_state();
     let resp = clickable_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -597,6 +604,13 @@ fn show_terminal_row(ui: &mut Ui, terminal: &Terminal, place: &str, commands: &m
                 .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(index) = index.filter(|i| *i < 9) {
+                ui.label(
+                    RichText::new(format!("Alt+{}", index + 1))
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED.gamma_multiply(0.7)),
+                );
+            }
             if terminal.is_agent() {
                 ui.label(
                     RichText::new(theme::agent_state_label(state))

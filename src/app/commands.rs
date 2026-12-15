@@ -15,6 +15,7 @@ impl GitDeckApp {
                         program: "claude".to_owned(),
                         task: String::new(),
                     });
+                    modals::focus_new_agent_program(ctx);
                 }
                 UiCommand::SaveAgentPrompts {
                     project,
