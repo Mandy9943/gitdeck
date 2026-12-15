@@ -29,6 +29,15 @@ cargo build --release
 ./target/release/gitdeck ~/projects/my-workspace
 ```
 
+From a terminal, `gitdeck` works like `code .`: it opens the folder and gives the prompt back at once.
+
+```bash
+gitdeck .          # open the current folder
+gitdeck --wait .   # stay attached until the window closes
+gitdeck            # reopen the last workspace
+gitdeck --help     # all options
+```
+
 ## Run Tests
 
 ```bash

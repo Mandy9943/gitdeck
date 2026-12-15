@@ -1,4 +1,5 @@
 mod app;
+mod cli;
 mod config;
 mod desktop;
 mod dictation_service;
@@ -67,15 +68,29 @@ fn load_system_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Handles `--help`, `--version` and bad arguments, and moves a terminal launch to the
+/// background. Returns the folder to open when GitDeck should run in this process.
 fn parse_cli_workspace() -> Option<PathBuf> {
-    let arg = std::env::args_os().nth(1)?;
-    let p = PathBuf::from(arg);
-    if p.is_absolute() {
-        Some(p)
-    } else if let Ok(cwd) = std::env::current_dir() {
-        Some(cwd.join(p))
-    } else {
-        Some(p)
+    let cwd = std::env::current_dir().unwrap_or_default();
+    match cli::parse(std::env::args_os().skip(1), &cwd) {
+        Ok(cli::Action::Help) => {
+            println!("{}", cli::USAGE);
+            std::process::exit(0);
+        }
+        Ok(cli::Action::Version) => {
+            println!("gitdeck {}", env!("GITDECK_VERSION"));
+            std::process::exit(0);
+        }
+        Ok(cli::Action::Open { path, wait }) => {
+            if !wait && cli::relaunch_detached(path.as_deref()) {
+                std::process::exit(0);
+            }
+            path
+        }
+        Err(message) => {
+            eprintln!("gitdeck: {message}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
     }
 }
 
