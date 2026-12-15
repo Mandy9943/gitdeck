@@ -10,6 +10,14 @@ use crate::theme;
 use crate::ui::{ModalState, UiCommand};
 use crate::worker::GitActionKind;
 
+const FOCUS_PROGRAM: &str = "new_agent_focus_program";
+
+/// The next New Agent dialog puts the cursor in Program, even if a terminal had it,
+/// so Enter launches it.
+pub fn focus_new_agent_program(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique(FOCUS_PROGRAM), true));
+}
+
 pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut Vec<UiCommand>) {
     let Some(state) = modal.as_mut() else {
         return;
@@ -415,9 +423,14 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                         .desired_width(400.0)
                         .hint_text("claude"),
                 );
-                if ui.memory(|m| m.focused().is_none()) {
+                let focus_asked = ui
+                    .ctx()
+                    .data_mut(|d| d.remove_temp::<bool>(Id::unique(FOCUS_PROGRAM)))
+                    .unwrap_or(false);
+                if focus_asked || ui.memory(|m| m.focused().is_none()) {
                     program_resp.request_focus();
                 }
+                let enter = program_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.add_space(6.0);
                 ui.label(RichText::new("First message (optional):").small());
                 ui.add(
@@ -455,6 +468,7 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                                 }),
                         )
                         .clicked()
+                        || (valid && enter)
                     {
                         commands.push(save_prompts);
                         commands.push(UiCommand::LaunchAgent {

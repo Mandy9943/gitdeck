@@ -54,3 +54,7 @@ cargo test
 | `Ctrl+F` | Toggle find bar in active diff |
 | `Alt+Down` / `Alt+Up` | Jump to next / previous diff hunk |
 | `Ctrl+Enter` | Commit staged changes (in commit box) |
+| `Ctrl+Shift+T` | New terminal in the active repository (or the workspace) |
+| `Ctrl+Shift+A` | New agent in the active repository (or the workspace); `Enter` launches it |
+| `Alt+1` … `Alt+9` | Open the agent at that place in the sidebar's agent list |
+| `Ctrl+Shift+Space` | Start / stop dictating into the open agent |

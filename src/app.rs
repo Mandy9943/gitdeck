@@ -1252,6 +1252,7 @@ impl GitDeckApp {
                         program: "claude".to_owned(),
                         task: String::new(),
                     });
+                    modals::focus_new_agent_program(ctx);
                 }
                 UiCommand::SaveAgentPrompts {
                     project,
@@ -1830,10 +1831,43 @@ impl GitDeckApp {
         }
     }
 
+    /// Ctrl+Shift+A asks for a new agent in the active repository, else the workspace.
+    /// Alt+1…9 opens the agent at that place in the sidebar's agent list.
+    fn handle_agent_shortcuts(&mut self, ctx: &egui::Context, commands: &mut Vec<UiCommand>) {
+        let Some(shortcut) = ctx.input_mut(agent_term::take_agent_shortcut) else {
+            return;
+        };
+        match shortcut {
+            agent_term::AgentShortcut::NewAgent => {
+                let folder = self.active_repo_root.clone().or_else(|| self.workspace.clone());
+                if let Some(folder) = folder {
+                    commands.push(UiCommand::OpenNewAgentModal(folder));
+                }
+            }
+            agent_term::AgentShortcut::Jump(index) => {
+                let agents = sidebar::agents_overview(
+                    &self.repos,
+                    self.workspace.as_deref(),
+                    &self.herdr_agents,
+                );
+                if let Some((agent, _)) = agents.get(index) {
+                    commands.push(UiCommand::OpenAgent {
+                        address: agent.address.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context, commands: &mut Vec<UiCommand>) {
         // A focused agent terminal gets ctrl+w, ctrl+r and the rest as keys of its own.
         let terminal_focused = agent_term::take_terminal_focus(ctx);
-        if self.modal.is_some() || terminal_focused {
+        if self.modal.is_some() {
+            return;
+        }
+        // These work inside an agent terminal too, so they are taken before it reads the keys.
+        self.handle_agent_shortcuts(ctx, commands);
+        if terminal_focused {
             return;
         }
 
