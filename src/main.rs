@@ -69,8 +69,8 @@ fn load_system_fonts(ctx: &egui::Context) {
 }
 
 /// Handles `--help`, `--version` and bad arguments, and moves a terminal launch to the
-/// background. Returns the folder to open when GitDeck should run in this process.
-fn parse_cli_workspace() -> Option<PathBuf> {
+/// background. Returns what to open when GitDeck should run in this process.
+fn parse_cli_target() -> Option<cli::Target> {
     let cwd = std::env::current_dir().unwrap_or_default();
     match cli::parse(std::env::args_os().skip(1), &cwd) {
         Ok(cli::Action::Help) => {
@@ -85,7 +85,7 @@ fn parse_cli_workspace() -> Option<PathBuf> {
             if !wait && cli::relaunch_detached(path.as_deref()) {
                 std::process::exit(0);
             }
-            path
+            path.as_deref().map(cli::target)
         }
         Err(message) => {
             eprintln!("gitdeck: {message}\n\n{}", cli::USAGE);
@@ -108,7 +108,7 @@ fn run_dictation_child_if_asked() {
 
 fn main() -> eframe::Result {
     run_dictation_child_if_asked();
-    let cli_workspace = parse_cli_workspace();
+    let cli_target = parse_cli_target();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -124,7 +124,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             load_system_fonts(&cc.egui_ctx);
-            Ok(Box::new(app::GitDeckApp::new(cc, cli_workspace)))
+            Ok(Box::new(app::GitDeckApp::new(cc, cli_target)))
         }),
     )
 }

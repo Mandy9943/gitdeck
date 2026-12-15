@@ -12,6 +12,7 @@ pub const USAGE: &str = "\
 Usage: gitdeck [OPTIONS] [PATH]
 
 Opens PATH (a repository or a folder of repositories) in GitDeck.
+A file opens in a tab, inside the repository that holds it (or its folder).
 Without PATH, opens the last workspace.
 
 Options:
@@ -56,10 +57,34 @@ fn resolve(arg: &Path, cwd: &Path) -> Result<PathBuf, String> {
     if !joined.exists() {
         return Err(format!("'{}' does not exist", arg.display()));
     }
-    if !joined.is_dir() {
-        return Err(format!("'{}' is not a folder", arg.display()));
-    }
     Ok(joined.canonicalize().unwrap_or(joined))
+}
+
+/// What to open for a PATH: the folder becomes the workspace; a file opens inside the
+/// repository that holds it, or inside its own folder when it is in none.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Target {
+    pub workspace: PathBuf,
+    /// The file to open in a tab, relative to `workspace`.
+    pub file: Option<String>,
+}
+
+pub fn target(path: &Path) -> Target {
+    if path.is_dir() {
+        return Target { workspace: path.to_path_buf(), file: None };
+    }
+    let folder = path.parent().unwrap_or(path);
+    // `.git` is a folder in a clone and a file in a worktree or submodule.
+    let workspace = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(folder)
+        .to_path_buf();
+    let file = path
+        .strip_prefix(&workspace)
+        .ok()
+        .map(|rel| rel.to_string_lossy().into_owned());
+    Target { workspace, file }
 }
 
 /// From a terminal, starts GitDeck again detached from it and returns true: the caller
@@ -125,16 +150,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_options_missing_paths_and_files() {
+    fn rejects_unknown_options_and_missing_paths() {
         let cwd = std::env::temp_dir();
         assert!(parse(args(&["--frobnicate"]), &cwd).is_err());
         assert!(parse(args(&["no-such-folder-gitdeck-test"]), &cwd).is_err());
         assert!(parse(args(&[".", "."]), &cwd).is_err());
-        let file = cwd.join("gitdeck-cli-test-file");
-        std::fs::write(&file, "").unwrap();
-        let result = parse(vec![file.clone().into_os_string()], &cwd);
-        std::fs::remove_file(&file).unwrap();
-        assert!(result.unwrap_err().contains("not a folder"));
+    }
+
+    #[test]
+    fn a_file_opens_inside_the_repository_that_holds_it() {
+        let root = std::env::temp_dir().join("gitdeck-cli-test-repo");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("notes.md"), "").unwrap();
+        let parsed = parse(args(&["docs/notes.md"]), &root);
+        let in_repo = target(&docs.join("notes.md"));
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        let loose = target(&docs.join("notes.md"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(parsed, Ok(Action::Open { path: Some(_), .. })));
+        assert_eq!(in_repo, Target { workspace: root.clone(), file: Some("docs/notes.md".into()) });
+        assert_eq!(loose, Target { workspace: docs, file: Some("notes.md".into()) });
     }
 
     #[test]
