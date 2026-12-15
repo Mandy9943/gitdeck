@@ -16,6 +16,7 @@ pub enum Glyph {
     ChevronDown,
     Folder,
     Terminal,
+    Branch,
 }
 
 pub fn paint_file_icon(ui: &mut Ui, path: &str) {
@@ -297,6 +298,26 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
             painter.line(chevron, s);
             let bottom = c.y + h;
             painter.line_segment([pos2(c.x + 0.5, bottom), pos2(c.x + h * 1.8, bottom)], s);
+        }
+        Glyph::Branch => {
+            // A trunk with a branch that forks off to the right, as in `git branch` icons.
+            let h = (rect.height() * 0.42).max(3.5);
+            let dot = (rect.width().min(rect.height()) * 0.13).max(1.4);
+            let trunk_x = c.x - h * 0.55;
+            let side = pos2(c.x + h * 0.6, c.y - h * 0.45);
+            let top = pos2(trunk_x, c.y - h);
+            let bottom = pos2(trunk_x, c.y + h);
+            painter.line_segment([pos2(trunk_x, top.y + dot), pos2(trunk_x, bottom.y - dot)], s);
+            let curve = vec![
+                pos2(side.x, side.y + dot),
+                pos2(side.x, c.y + h * 0.05),
+                pos2(trunk_x + h * 0.3, c.y + h * 0.45),
+                pos2(trunk_x, c.y + h * 0.6),
+            ];
+            painter.line(curve, s);
+            for p in [top, bottom, side] {
+                painter.circle_stroke(p, dot, Stroke::new(1.2, color));
+            }
         }
     }
 }
