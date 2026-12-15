@@ -2065,7 +2065,7 @@ impl GitDeckApp {
                         ui.label(
                             RichText::new(concat!(
                                 "v",
-                                env!("CARGO_PKG_VERSION"),
+                                env!("GITDECK_VERSION"),
                                 " · ",
                                 env!("GITDECK_BUILD_COMMIT")
                             ))
