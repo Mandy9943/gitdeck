@@ -2,7 +2,7 @@
 //! encoded the way xterm sends them.
 
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -13,7 +13,7 @@ use gitdeck::herdr::attach::{AttachSession, AttachState};
 use gitdeck::herdr::endpoint;
 
 use crate::theme;
-use crate::ui::term_text::{Cell, Selection, paths_text, url_at};
+use crate::ui::term_text::{Cell, Selection, path_candidates_at, paths_text, url_at};
 
 /// xterm's modifier parameter: 1 + shift + 2·alt + 4·ctrl.
 fn modifier_param(mods: Modifiers) -> u8 {
@@ -114,6 +114,8 @@ pub struct TermState {
     /// On the visible screen; scrolling or typing clears it.
     selection: Option<Selection>,
     copied_at: Option<Instant>,
+    /// A file path clicked in the output, waiting for the app to open it.
+    clicked_path: Option<PathBuf>,
 }
 
 impl TermState {
@@ -126,7 +128,13 @@ impl TermState {
             scroll_rest: 0.0,
             selection: None,
             copied_at: None,
+            clicked_path: None,
         }
+    }
+
+    /// The file path clicked in the output since the last call.
+    pub fn take_clicked_path(&mut self) -> Option<PathBuf> {
+        self.clicked_path.take()
     }
 
     /// Connected to the agent's terminal, so pasted text reaches it.
@@ -241,7 +249,9 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
     if select(ui, &response, &grid, screen, &mut term.selection) {
         term.copied_at = Some(Instant::now());
     }
-    follow_links(ui, &response, &grid, screen);
+    if let Some(path) = follow_links(ui, &response, &grid, screen) {
+        term.clicked_path = Some(path);
+    }
     paint_screen(
         &painter,
         screen,
@@ -471,17 +481,38 @@ fn select(
     }
 }
 
-fn follow_links(ui: &Ui, response: &Response, grid: &Grid, screen: &vt100::Screen) {
-    let Some((row, col)) = response.hover_pos().and_then(|pos| grid.cell(pos)) else {
-        return;
-    };
+/// Web links open in the browser. A file path that exists on disk is returned when
+/// clicked, for the app to open with the default application.
+fn follow_links(
+    ui: &Ui,
+    response: &Response,
+    grid: &Grid,
+    screen: &vt100::Screen,
+) -> Option<PathBuf> {
+    let (row, col) = response.hover_pos().and_then(|pos| grid.cell(pos))?;
     let (line, offset) = logical_line(screen, row);
-    let Some(url) = url_at(&line, offset + usize::from(col)) else {
-        return;
-    };
+    let col = offset + usize::from(col);
+    let clicked = response.clicked_by(PointerButton::Primary);
+    if let Some(url) = url_at(&line, col) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if clicked {
+            ui.ctx().open_url(OpenUrl::new_tab(url));
+        }
+        return None;
+    }
+    let path = path_candidates_at(&line, col)
+        .iter()
+        .filter_map(|text| expand_home(text))
+        .find(|path| path.exists())?;
     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    if response.clicked_by(PointerButton::Primary) {
-        ui.ctx().open_url(OpenUrl::new_tab(url));
+    clicked.then_some(path)
+}
+
+/// `~/a` as a path under the home folder; other paths as they are.
+fn expand_home(text: &str) -> Option<PathBuf> {
+    match text.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
+        None => Some(Path::new(text).to_path_buf()),
     }
 }
 

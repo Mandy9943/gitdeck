@@ -139,6 +139,8 @@ pub enum WorkerRequest {
         path: String,
         target: OpenTarget,
     },
+    /// An absolute path clicked in an agent terminal.
+    OpenPath(PathBuf),
     ListDir {
         generation: u64,
         tree: worktree::TreeRoot,
@@ -429,6 +431,7 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             path,
             target,
         } => WorkerEvent::OpenFileFinished(open_repo_file(&repo_root, &path, target)),
+        WorkerRequest::OpenPath(path) => WorkerEvent::OpenFileFinished(open_clicked_path(&path)),
         WorkerRequest::ListDir {
             generation,
             tree,
@@ -457,6 +460,34 @@ fn open_repo_file(repo_root: &Path, rel_path: &str, target: OpenTarget) -> Resul
         OpenTarget::RevealInFileManager => desktop::reveal_in_file_manager(&full),
         OpenTarget::DefaultApp => desktop::open_with_default_app(&full),
     }
+}
+
+/// Extensions `xdg-open` may hand to something that runs them instead of showing them.
+const LAUNCHER_EXTENSIONS: &[&str] = &[
+    "desktop", "appimage", "jar", "exe", "msi", "bat", "cmd", "com", "run", "bin", "deb", "rpm",
+];
+
+/// Opens a path printed by an agent. Agent output is not trusted, so a click never
+/// starts a program: executables and launcher files are refused, folders open in the
+/// file manager.
+fn open_clicked_path(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let shown = path.display();
+    let meta = fs::metadata(path).map_err(|e| format!("{shown}: {e}"))?;
+    if meta.is_dir() {
+        return desktop::open_with_default_app(path);
+    }
+    let launcher = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| LAUNCHER_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+    if !meta.is_file() || meta.permissions().mode() & 0o111 != 0 || launcher {
+        return Err(format!(
+            "{shown} could run a program, so a click does not open it. Open it yourself if you trust it."
+        ));
+    }
+    desktop::open_with_default_app(path)
 }
 
 fn pick_folder_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
