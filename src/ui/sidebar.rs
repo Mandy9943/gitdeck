@@ -336,14 +336,55 @@ fn show_repo_card_header(
         });
     });
 
-    ui.add(
-        Label::new(
-            RichText::new(&status.branch)
-                .size(11.0)
-                .color(theme::TEXT_MUTED),
-        )
-        .truncate(),
-    );
+    let branch = status.branch.clone();
+    let detached = status.detached;
+    show_branch_chip(ui, &branch, detached, repo.entry.enabled);
+}
+
+/// The checked-out branch as a tinted chip with a branch glyph, so it stands out in the card.
+/// A detached HEAD is drawn in the warning color.
+fn show_branch_chip(ui: &mut Ui, branch: &str, detached: bool, enabled: bool) {
+    let color = if !enabled {
+        theme::TEXT_MUTED
+    } else if detached {
+        theme::STATUS_MODIFIED
+    } else {
+        theme::ACCENT
+    };
+    let fill = if enabled {
+        theme::BG_SELECTION
+    } else {
+        theme::BG_RAISED
+    };
+    let hover = if detached {
+        format!("Detached HEAD at {branch}")
+    } else {
+        format!("Current branch: {branch}")
+    };
+    Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                icons::paint_glyph(ui.painter(), rect, Glyph::Branch, color);
+                ui.add(
+                    Label::new(
+                        RichText::new(branch)
+                            .monospace()
+                            .size(12.0)
+                            .strong()
+                            .color(color),
+                    )
+                    .truncate(),
+                );
+            });
+        })
+        .response
+        .on_hover_text(hover);
 }
 
 fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {

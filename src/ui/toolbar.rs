@@ -143,11 +143,24 @@ pub fn show_toolbar(
                     } else {
                         &repo.entry.status.branch
                     };
+                    let branch_color = if repo.entry.status.detached {
+                        theme::STATUS_MODIFIED
+                    } else {
+                        theme::ACCENT
+                    };
+                    let (glyph_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    icons::paint_glyph(ui.painter(), glyph_rect, Glyph::Branch, branch_color);
                     let branch_btn = ui
                         .add(
-                            egui::Button::new(RichText::new(branch_name).color(theme::ACCENT))
-                                .fill(theme::BG_HEADER)
-                                .stroke(Stroke::new(1.0, theme::BORDER_STRONG)),
+                            egui::Button::new(
+                                RichText::new(branch_name)
+                                    .monospace()
+                                    .strong()
+                                    .color(branch_color),
+                            )
+                            .fill(theme::BG_SELECTION)
+                            .stroke(Stroke::new(1.0, branch_color.gamma_multiply(0.6))),
                         )
                         .on_hover_text("Switch branch or create new branch");
 
