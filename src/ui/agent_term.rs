@@ -166,6 +166,68 @@ pub fn is_dictation_toggle(key: Key, modifiers: Modifiers) -> bool {
     key == Key::Space && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
 }
 
+/// A GitDeck shortcut that works even while an agent terminal has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentShortcut {
+    /// Ctrl+Shift+A: start a new agent.
+    NewAgent,
+    /// Alt+1…9: open the agent at this index (from 0) of the agent list.
+    Jump(usize),
+}
+
+pub fn agent_shortcut(key: Key, modifiers: Modifiers) -> Option<AgentShortcut> {
+    if key == Key::A && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT) {
+        return Some(AgentShortcut::NewAgent);
+    }
+    if !modifiers.matches_exact(Modifiers::ALT) {
+        return None;
+    }
+    const DIGITS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    DIGITS.iter().position(|k| *k == key).map(AgentShortcut::Jump)
+}
+
+/// Removes the first agent shortcut pressed this frame from the input, so no terminal or
+/// text field sees it, and returns it. Alt+digit also arrives as the digit typed as
+/// text; that goes too. A held key acts once.
+pub fn take_agent_shortcut(input: &mut egui::InputState) -> Option<AgentShortcut> {
+    let mut found = None;
+    input.events.retain(|event| match event {
+        Event::Key {
+            key,
+            pressed,
+            repeat,
+            modifiers,
+            ..
+        } => match agent_shortcut(*key, *modifiers) {
+            Some(shortcut) => {
+                if *pressed && !*repeat && found.is_none() {
+                    found = Some(shortcut);
+                }
+                false
+            }
+            None => true,
+        },
+        _ => true,
+    });
+    if let Some(AgentShortcut::Jump(index)) = found {
+        let digit = (index + 1).to_string();
+        input
+            .events
+            .retain(|event| !matches!(event, Event::Text(text) if *text == digit));
+    }
+    found
+}
+
 /// Whether the focused terminal swallowed the dictation shortcut this frame.
 pub fn take_dictation_toggle(ctx: &Context) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(Id::unique(DICTATION_FLAG)))
@@ -789,6 +851,42 @@ mod tests {
         assert_eq!(wheel_steps(&mut rest, 30.0, 20.0), 1);
         assert_eq!(wheel_steps(&mut rest, 10.0, 20.0), 1);
         assert_eq!(wheel_steps(&mut rest, -45.0, 20.0), -2);
+    }
+
+    #[test]
+    fn agent_shortcuts() {
+        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(agent_shortcut(Key::A, ctrl_shift), Some(AgentShortcut::NewAgent));
+        assert_eq!(agent_shortcut(Key::A, Modifiers::COMMAND), None);
+        assert_eq!(agent_shortcut(Key::Num1, Modifiers::ALT), Some(AgentShortcut::Jump(0)));
+        assert_eq!(agent_shortcut(Key::Num9, Modifiers::ALT), Some(AgentShortcut::Jump(8)));
+        assert_eq!(agent_shortcut(Key::Num0, Modifiers::ALT), None);
+        assert_eq!(agent_shortcut(Key::Num1, Modifiers::NONE), None);
+        assert_eq!(agent_shortcut(Key::Num1, Modifiers::ALT | Modifiers::SHIFT), None);
+    }
+
+    #[test]
+    fn taking_alt_digit_drops_the_typed_digit_too() {
+        let key = |key, pressed, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::ALT,
+        };
+        let mut input = egui::InputState::default();
+        input.events = vec![
+            key(Key::Num2, true, false),
+            Event::Text("2".to_owned()),
+            key(Key::Num2, false, false),
+            Event::Text("x".to_owned()),
+        ];
+        assert_eq!(take_agent_shortcut(&mut input), Some(AgentShortcut::Jump(1)));
+        assert_eq!(input.events, vec![Event::Text("x".to_owned())]);
+
+        input.events = vec![key(Key::Num2, true, true)];
+        assert_eq!(take_agent_shortcut(&mut input), None);
+        assert!(input.events.is_empty());
     }
 
     #[test]

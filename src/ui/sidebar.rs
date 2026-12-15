@@ -413,7 +413,8 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
 }
 
 /// Every agent in one list, most urgent first, named by where it works.
-fn agents_overview<'a>(
+/// Alt+1…9 opens them in this order.
+pub fn agents_overview<'a>(
     repos: &[RepoUiState],
     workspace: Option<&Path>,
     agents: &'a HashMap<PathBuf, Vec<Terminal>>,
@@ -466,8 +467,8 @@ fn show_agents_panel(ui: &mut Ui, agents: &[(&Terminal, String)], commands: &mut
                 .max_height(170.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (agent, place) in agents {
-                        show_agent_overview_row(ui, agent, place, commands);
+                    for (index, (agent, place)) in agents.iter().enumerate() {
+                        show_agent_overview_row(ui, index, agent, place, commands);
                     }
                 });
         });
@@ -475,6 +476,7 @@ fn show_agents_panel(ui: &mut Ui, agents: &[(&Terminal, String)], commands: &mut
 
 fn show_agent_overview_row(
     ui: &mut Ui,
+    index: usize,
     agent: &Terminal,
     place: &str,
     commands: &mut Vec<UiCommand>,
@@ -493,6 +495,13 @@ fn show_agent_overview_row(
                 .color(theme::TEXT_MUTED),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if index < 9 {
+                ui.label(
+                    RichText::new(format!("Alt+{}", index + 1))
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED.gamma_multiply(0.7)),
+                );
+            }
             ui.label(
                 RichText::new(theme::agent_state_label(state))
                     .size(11.0)
