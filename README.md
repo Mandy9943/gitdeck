@@ -35,7 +35,21 @@ From a terminal, `gitdeck` works like `code .`: it opens the folder and gives th
 gitdeck .          # open the current folder
 gitdeck --wait .   # stay attached until the window closes
 gitdeck            # reopen the last workspace
+gitdeck notes.md   # open a file in a tab, inside the repository that holds it
 gitdeck --help     # all options
+```
+
+### Open files from the file manager
+
+`packaging/gitdeck.desktop` registers GitDeck for text, Markdown and source files, so
+it shows up in "Open with" and can be the default app:
+
+```bash
+cp target/release/gitdeck ~/.local/bin/
+sed "s|^Exec=gitdeck|Exec=$HOME/.local/bin/gitdeck|" packaging/gitdeck.desktop \
+  > ~/.local/share/applications/gitdeck.desktop
+update-desktop-database ~/.local/share/applications
+xdg-mime default gitdeck.desktop text/markdown   # optional: make it the default for .md
 ```
 
 ## Run Tests
