@@ -80,6 +80,9 @@ pub struct GitDeckApp {
     graph_section_open: bool,
     discovering: bool,
     generation: u64,
+    /// A file asked for on the command line, opened once its workspace's repositories
+    /// are known: (generation of that workspace, path relative to it).
+    pending_file: Option<(u64, String)>,
     next_tab_id: u64,
     next_load_id: u64,
     tabs: Vec<OpenTab>,
@@ -117,7 +120,7 @@ pub struct GitDeckApp {
 }
 
 impl GitDeckApp {
-    pub fn new(cc: &CreationContext<'_>, cli_workspace: Option<PathBuf>) -> Self {
+    pub fn new(cc: &CreationContext<'_>, cli_target: Option<crate::cli::Target>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         // Lets the Markdown preview show images referenced by local paths.
         egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -128,6 +131,10 @@ impl GitDeckApp {
         let docker = DockerHandle::start(cc.egui_ctx.clone());
         let notices = NoticeHandle::start(cc.egui_ctx.clone());
         docker.set_shown(config.containers_view);
+        let (cli_workspace, cli_file) = match cli_target {
+            Some(t) => (Some(t.workspace), t.file),
+            None => (None, None),
+        };
         let initial_ws = cli_workspace
             .filter(|p| p.exists())
             .or_else(|| config.last_workspace.clone().filter(|p| p.exists()));
@@ -150,6 +157,7 @@ impl GitDeckApp {
             graph_section_open: true,
             discovering: false,
             generation: 0,
+            pending_file: None,
             next_tab_id: 1,
             next_load_id: 0,
             tabs: Vec::new(),
@@ -186,6 +194,9 @@ impl GitDeckApp {
 
         if let Some(ws) = initial_ws {
             app.force_open_workspace(ws);
+            if let Some(file) = cli_file {
+                app.pending_file = Some((app.generation, file));
+            }
         }
 
         app

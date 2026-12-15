@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GitDeck
+Comment=Revisar cambios Git en varios repositorios
+Exec=gitdeck %f
+Icon=gitdeck
+Terminal=false
+Categories=Development;RevisionControl;
+MimeType=text/plain;text/markdown;text/x-markdown;text/x-readme;application/json;application/x-yaml;application/yaml;application/toml;application/xml;text/xml;text/html;text/css;text/csv;application/javascript;text/javascript;application/x-typescript;text/x-python;text/x-rust;text/x-go;text/x-java;text/x-c;text/x-csrc;text/x-chdr;text/x-c++src;text/x-php;application/x-php;application/x-shellscript;text/x-shellscript;application/sql;text/x-sql;application/x-desktop;text/x-log;
+StartupWMClass=gitdeck
