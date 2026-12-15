@@ -1598,6 +1598,9 @@ impl GitDeckApp {
                         target,
                     });
                 }
+                UiCommand::OpenPath(path) => {
+                    self.worker.send(WorkerRequest::OpenPath(path));
+                }
                 UiCommand::ToggleFileTree(repo_root) => {
                     let tree = TreeRoot::Repo(repo_root);
                     if let Some(state) = self.tree_state_mut(&tree) {

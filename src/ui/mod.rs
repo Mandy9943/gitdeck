@@ -151,6 +151,8 @@ pub enum UiCommand {
         path: String,
         target: OpenTarget,
     },
+    /// A file or folder clicked in an agent's output, opened with the default app.
+    OpenPath(PathBuf),
     ToggleFileTree(PathBuf),
     ToggleWorkspaceTree,
     ToggleTreeDir {

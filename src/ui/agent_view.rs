@@ -49,6 +49,9 @@ pub fn show_agent_tab(
             show_agent_header(ui, agent, terminal, commands);
         });
     show_terminal(ui, &mut agent.term, &agent.address, font_size);
+    if let Some(path) = agent.term.take_clicked_path() {
+        commands.push(UiCommand::OpenPath(path));
+    }
     if take_dictation_toggle(ui.ctx()) && !agent.finished {
         commands.push(UiCommand::ToggleDictation(agent.address.clone()));
     }
