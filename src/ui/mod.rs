@@ -424,11 +424,17 @@ impl OpenTab {
             .and_then(|s| s.to_str())
             .unwrap_or(source.file_path())
             .to_owned();
-        // Markdown opens rendered unless editing was asked for explicitly; a file
-        // that turns out not to be previewable falls back to Diff once loaded.
+        // Markdown opens rendered unless editing was asked for explicitly or the tab
+        // is about a change (modified, staged or committed), whose diff is what the
+        // user came to see. A file that turns out not to be previewable falls back
+        // to Diff once loaded.
+        let shows_change = matches!(
+            source,
+            DiffSource::Unstaged { .. } | DiffSource::Staged { .. } | DiffSource::CommitFile { .. }
+        );
         let mode = if start_in_edit {
             TabMode::Edit
-        } else if gitdeck::media::is_markdown_path(source.file_path()) {
+        } else if !shows_change && gitdeck::media::is_markdown_path(source.file_path()) {
             TabMode::Preview
         } else {
             TabMode::Diff
