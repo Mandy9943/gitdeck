@@ -123,20 +123,7 @@ impl GitDeckApp {
                     self.force_open_workspace(path);
                 }
                 UiCommand::SaveAllAndOpenWorkspace(path) => {
-                    let dirty_indices: Vec<usize> = self
-                        .tabs
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, t)| t.is_dirty().then_some(i))
-                        .collect();
-                    let mut all_ok = true;
-                    for i in dirty_indices {
-                        if !self.save_tab(i) {
-                            all_ok = false;
-                            break;
-                        }
-                    }
-                    if all_ok {
+                    if self.save_all_tabs() {
                         self.force_open_workspace(path);
                     }
                 }
@@ -229,7 +216,16 @@ impl GitDeckApp {
                 }
                 UiCommand::RunAction { repo_root, action } => {
                     if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.action_busy = true;
+                        // Two at once would overwrite each other's index. Fetch and push
+                        // do not touch it, and can take minutes.
+                        if action.changes_checkout() {
+                            if repo.action_busy {
+                                let text = format!("{} is still busy; try again", repo.entry.name);
+                                self.push_toast(text, None, true);
+                                continue;
+                            }
+                            repo.action_busy = true;
+                        }
                         repo.status_seq = repo.status_seq.wrapping_add(1);
                         self.worker.send(WorkerRequest::RunAction {
                             generation: self.generation,
@@ -260,6 +256,56 @@ impl GitDeckApp {
                         is_symlink,
                     });
                 }
+                UiCommand::RequestDiscardHunk { repo_root, hunk } => {
+                    self.modal = Some(ModalState::ConfirmDiscardHunk { repo_root, hunk });
+                }
+                UiCommand::RequestResolve {
+                    repo_root,
+                    path,
+                    side,
+                    operation,
+                } => {
+                    self.modal = Some(ModalState::ConfirmResolve {
+                        repo_root,
+                        path,
+                        side,
+                        operation,
+                    });
+                }
+                UiCommand::RequestAbort {
+                    repo_root,
+                    repo_name,
+                    operation,
+                } => {
+                    self.modal = Some(ModalState::ConfirmAbort {
+                        repo_root,
+                        repo_name,
+                        operation,
+                    });
+                }
+                UiCommand::FetchAll => {
+                    let repo_roots: Vec<PathBuf> = self
+                        .repos
+                        .iter()
+                        .filter(|r| r.entry.enabled)
+                        .map(|r| r.entry.root.clone())
+                        .collect();
+                    if !self.fetching_all && !repo_roots.is_empty() {
+                        self.fetching_all = true;
+                        self.worker.send(WorkerRequest::FetchAll {
+                            generation: self.generation,
+                            repo_roots,
+                        });
+                    }
+                }
+                UiCommand::OverwriteFile(tab_id) => self.overwrite_file(tab_id),
+                UiCommand::ReloadFromDisk(tab_id) => self.reload_from_disk(tab_id),
+                UiCommand::SaveAllAndQuit => {
+                    if self.save_all_tabs() {
+                        self.quit(ctx);
+                    }
+                }
+                UiCommand::QuitWithoutSaving => self.quit(ctx),
                 UiCommand::OpenBranchDropdown(repo_root) => {
                     if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
                         repo.branches_loading = true;
@@ -327,10 +373,9 @@ impl GitDeckApp {
                     if let Some(tab) = self.tabs.get_mut(idx)
                         && let Some(editor) = tab.editor.as_mut()
                     {
-                        editor.text = editor.saved_text.clone();
-                        editor.dirty = false;
-                        editor.cache.cached_galley = None;
-                        editor.rebuild_gutter();
+                        editor.revert();
+                        // The file may have changed while the edits kept it from reloading.
+                        tab.reload();
                     }
                 }
                 UiCommand::SetSplitDiff(split) => {

@@ -1,31 +1,35 @@
 use super::*;
 
 impl GitDeckApp {
+    /// Marks the tabs that show files on disk; each reloads when it is in front.
     pub(super) fn refresh_open_working_tabs(&mut self, only_repo: Option<&Path>) {
         for tab in &mut self.tabs {
-            if let Some(filter) = only_repo
-                && tab.repo_root != filter
-            {
-                continue;
-            }
-            if matches!(
-                tab.source,
-                DiffSource::Unstaged { .. }
-                    | DiffSource::Staged { .. }
-                    | DiffSource::Untracked { .. }
-                    | DiffSource::WorkingFile { .. }
-                    | DiffSource::LooseFile { .. }
-            ) && !tab.is_dirty()
-            {
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: self.generation,
-                    tab_id: tab.id,
-                    repo_root: tab.repo_root.clone(),
-                    source: tab.source.clone(),
-                    force_large: false,
-                });
+            let in_scope = only_repo.is_none_or(|repo| tab.repo_root == repo);
+            if in_scope && !matches!(tab.source, DiffSource::CommitFile { .. }) {
+                tab.stale = true;
             }
         }
+    }
+
+    /// Loads the tab in front if what it shows is outdated, one load at a time.
+    pub(super) fn load_active_tab(&mut self) {
+        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        if !tab.wants_load() {
+            return;
+        }
+        self.next_load_id += 1;
+        tab.stale = false;
+        tab.load_id = Some(self.next_load_id);
+        self.worker.send(WorkerRequest::LoadDiff {
+            generation: self.generation,
+            tab_id: tab.id,
+            load_id: self.next_load_id,
+            repo_root: tab.repo_root.clone(),
+            source: tab.source.clone(),
+            force_large: tab.force_large,
+        });
     }
 
     /// Closes the tabs in `scope` that have no unsaved edits right away, then asks
@@ -118,13 +122,7 @@ impl GitDeckApp {
             if adopt_source || (tab.error.is_some() && !tab.loading) {
                 tab.loading = true;
                 tab.error = None;
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: self.generation,
-                    tab_id: tab.id,
-                    repo_root,
-                    source: tab.source.clone(),
-                    force_large: false,
-                });
+                tab.reload();
             }
             return;
         }
@@ -132,39 +130,48 @@ impl GitDeckApp {
         if let Some(idx) = existing {
             let tab = &mut self.tabs[idx];
             tab.loading = true;
+            tab.force_large = true;
+            tab.reload();
             self.active_tab = Some(idx);
-            self.worker.send(WorkerRequest::LoadDiff {
-                generation: self.generation,
-                tab_id: tab.id,
-                repo_root,
-                source: tab.source.clone(),
-                force_large: true,
-            });
             return;
         }
 
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
-        let tab = OpenTab::new_loading(
-            tab_id,
-            repo_root.clone(),
-            repo_name,
-            source.clone(),
-            start_in_edit,
-        );
+        let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, start_in_edit);
+        tab.force_large = force_large;
         self.tabs.push(tab);
         self.active_tab = Some(self.tabs.len() - 1);
-
-        self.worker.send(WorkerRequest::LoadDiff {
-            generation: self.generation,
-            tab_id,
-            repo_root,
-            source,
-            force_large,
-        });
     }
 
+    /// Saves the tab's edits, unless the file changed on disk since they were started
+    /// (an agent wrote to it): then it asks what to keep. True once saved.
     pub(super) fn save_tab(&mut self, idx: usize) -> bool {
+        let Some((tab, editor)) = self
+            .tabs
+            .get(idx)
+            .and_then(|t| Some((t, t.editor.as_ref()?)))
+        else {
+            return false;
+        };
+        let changed = resolve_repo_path(&tab.repo_root, tab.source.file_path(), false)
+            .and_then(|path| changed_on_disk(&path, &editor.saved_text));
+        let (tab_id, title) = (tab.id, tab.title.clone());
+        match changed {
+            Ok(false) => self.write_tab(idx),
+            Ok(true) => {
+                self.active_tab = Some(idx);
+                self.modal = Some(ModalState::ConfirmOverwrite { tab_id, title });
+                false
+            }
+            Err(err) => {
+                self.push_toast(format!("Refused save for {title}"), Some(err), true);
+                false
+            }
+        }
+    }
+
+    fn write_tab(&mut self, idx: usize) -> bool {
         let Some(tab) = self.tabs.get_mut(idx) else {
             return false;
         };
@@ -172,41 +179,95 @@ impl GitDeckApp {
             return false;
         };
         let title = tab.title.clone();
-        let full_path = match resolve_repo_path(&tab.repo_root, tab.source.file_path(), false) {
-            Ok(p) => p,
-            Err(err) => {
-                self.push_toast(format!("Refused save for {title}"), Some(err), true);
-                return false;
-            }
-        };
-
-        match fs::write(&full_path, &editor.text) {
+        let written = resolve_repo_path(&tab.repo_root, tab.source.file_path(), false)
+            .and_then(|path| fs::write(path, &editor.text).map_err(|e| e.to_string()));
+        match written {
             Ok(()) => {
                 editor.saved_text = editor.text.clone();
                 editor.dirty = false;
+                tab.reload();
                 let repo_root = tab.repo_root.clone();
-                let source = tab.source.clone();
-                let tab_id = tab.id;
-                let gen_id = self.generation;
                 self.push_toast(format!("Saved {title}"), None, false);
                 self.refresh_repo_status(&repo_root);
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: gen_id,
-                    tab_id,
-                    repo_root,
-                    source,
-                    force_large: false,
-                });
                 true
             }
             Err(err) => {
-                self.push_toast(
-                    format!("Failed to save {title}"),
-                    Some(err.to_string()),
-                    true,
-                );
+                self.push_toast(format!("Failed to save {title}"), Some(err), true);
                 false
             }
         }
+    }
+
+    pub(super) fn overwrite_file(&mut self, tab_id: u64) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.write_tab(idx);
+        }
+    }
+
+    pub(super) fn reload_from_disk(&mut self, tab_id: u64) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let Some(editor) = tab.editor.as_mut() {
+                editor.revert();
+            }
+            tab.reload();
+        }
+    }
+
+    /// Stops at the first tab that could not be saved, which has already said why.
+    pub(super) fn save_all_tabs(&mut self) -> bool {
+        (0..self.tabs.len()).all(|idx| !self.tabs[idx].is_dirty() || self.save_tab(idx))
+    }
+
+    pub(super) fn dirty_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.is_dirty()).count()
+    }
+
+    /// Keeps the window open while there are unsaved edits, and asks about them.
+    pub(super) fn guard_window_close(&mut self, ctx: &egui::Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let dirty_count = self.dirty_count();
+        if dirty_count > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Closed from the task bar while minimized, the question would go unseen.
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.modal = Some(ModalState::ConfirmQuit { dirty_count });
+        }
+    }
+
+    pub(super) fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+/// Whether the file no longer holds the text its edit buffer was loaded with. A missing
+/// file loads as empty, so it only counts when there was something in it.
+fn changed_on_disk(path: &Path, loaded: &str) -> Result<bool, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes != loaded.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(!loaded.is_empty()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_a_file_changed_or_deleted_under_the_edit_buffer() {
+        let path = std::env::temp_dir().join(format!("gitdeck_save_{}.txt", std::process::id()));
+        fs::write(&path, "loaded").unwrap();
+        assert_eq!(changed_on_disk(&path, "loaded"), Ok(false));
+        fs::write(&path, "an agent wrote this").unwrap();
+        assert_eq!(changed_on_disk(&path, "loaded"), Ok(true));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(changed_on_disk(&path, "loaded"), Ok(true));
+        assert_eq!(changed_on_disk(&path, ""), Ok(false));
     }
 }

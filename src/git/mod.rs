@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod diff;
 pub mod discovery;
+pub mod hunk;
 pub mod log;
 pub mod runner;
 pub mod status;
@@ -67,6 +68,32 @@ pub fn resolve_repo_path(
     Ok(joined)
 }
 
+/// The repository's own git directory: `.git`, or where a worktree's `.git` file points.
+pub fn resolve_git_dir(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file()
+        && let Ok(content) = fs::read_to_string(&dot_git)
+        && let Some(raw) = content
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("gitdir:"))
+    {
+        let candidate = PathBuf::from(raw.trim());
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            repo.join(candidate)
+        };
+        if resolved.is_dir() {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RepoId(pub usize);
 
@@ -93,6 +120,49 @@ pub struct RepoStatus {
     pub unstaged: Vec<FileChange>,
     pub untracked: Vec<FileChange>,
     pub conflicted: Vec<FileChange>,
+    pub stash_count: usize,
+    pub operation: Option<RepoOperation>,
+}
+
+/// Something git left half done, waiting for the user to resolve conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl RepoOperation {
+    /// Its git subcommand, which also names it for the user.
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+}
+
+/// Which version of a conflicted file to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
+}
+
+impl ConflictSide {
+    /// Whose version it is. A rebase replays your commits on the other branch, so there
+    /// git calls yours "theirs".
+    pub fn describe(self, operation: Option<RepoOperation>) -> &'static str {
+        match (self, operation == Some(RepoOperation::Rebase)) {
+            (Self::Ours, false) => "the version of your current branch (HEAD)",
+            (Self::Theirs, false) => "the incoming version",
+            (Self::Ours, true) => "the version of the branch you are rebasing onto",
+            (Self::Theirs, true) => "the version of your own commit being rebased",
+        }
+    }
 }
 
 impl RepoStatus {
@@ -344,4 +414,6 @@ pub struct DiffDocument {
     pub is_too_large: bool,
     pub is_valid_utf8: bool,
     pub file_size_bytes: u64,
+    /// Identifies the two texts compared, to act on a hunk only if they are still these.
+    pub fingerprint: u64,
 }

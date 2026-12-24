@@ -1,12 +1,17 @@
+use std::path::Path;
+
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin,
-    Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2, vec2,
+    Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, UiBuilder, pos2,
+    vec2,
 };
 
 use gitdeck::herdr::model::Terminal;
 
+use crate::git::hunk::{HunkAction, HunkRef};
 use crate::git::{
-    ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow,
+    ChangeKind, DiffDocument, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange,
+    InlineRow,
 };
 use crate::highlight;
 use crate::theme;
@@ -177,6 +182,8 @@ pub fn show_central_area(
                 .search_open
                 .then(|| tab.search_matches.get(tab.search_idx).copied())
                 .flatten();
+            let mut scroll_to_row = tab.scroll_to_row.take();
+            let hunks = HunkButtons::of(tab, doc, split_diff);
             if split_diff {
                 show_split_diff(
                     ui,
@@ -184,11 +191,13 @@ pub fn show_central_area(
                     &doc.rows,
                     &tab.left_highlighted,
                     &tab.right_highlighted,
-                    &mut tab.scroll_to_row,
+                    &mut scroll_to_row,
                     search_query,
                     current_match,
                     font_size,
                     h_scroll,
+                    hunks.as_ref(),
+                    commands,
                 );
             } else {
                 show_inline_diff(
@@ -197,11 +206,13 @@ pub fn show_central_area(
                     &doc.inline_rows,
                     &tab.left_highlighted,
                     &tab.right_highlighted,
-                    &mut tab.scroll_to_row,
+                    &mut scroll_to_row,
                     search_query,
                     current_match,
                     font_size,
                     h_scroll,
+                    hunks.as_ref(),
+                    commands,
                 );
             }
         });
@@ -553,11 +564,14 @@ fn show_tab_subheader(
                                 });
                             }
                         }
-                        DiffSource::Staged { path, .. } => {
+                        DiffSource::Staged { path, orig_path } => {
                             if ui.button(RichText::new("Unstage").small()).clicked() {
                                 commands.push(UiCommand::RunAction {
                                     repo_root: tab.repo_root.clone(),
-                                    action: GitActionKind::UnstageFile(path.clone()),
+                                    action: GitActionKind::UnstageFile {
+                                        path: path.clone(),
+                                        orig_path: orig_path.clone(),
+                                    },
                                 });
                             }
                         }
@@ -861,6 +875,88 @@ fn handle_horizontal_scroll(ui: &Ui, h_scroll: &mut f32) {
     }
 }
 
+/// Buttons on the first row of each hunk, to act on that hunk alone.
+struct HunkButtons<'a> {
+    repo_root: &'a Path,
+    path: &'a str,
+    orig_path: Option<&'a str>,
+    fingerprint: u64,
+    /// First row of each hunk, in order.
+    starts: &'a [usize],
+    staged: bool,
+    can_discard: bool,
+}
+
+impl<'a> HunkButtons<'a> {
+    fn of(tab: &'a OpenTab, doc: &'a DiffDocument, split_diff: bool) -> Option<Self> {
+        let (path, orig_path, staged) = match &tab.source {
+            DiffSource::Unstaged { path } => (path, None, false),
+            DiffSource::Staged { path, orig_path } => (path, orig_path.as_deref(), true),
+            _ => return None,
+        };
+        doc.is_valid_utf8.then_some(Self {
+            repo_root: &tab.repo_root,
+            path,
+            orig_path,
+            fingerprint: doc.fingerprint,
+            starts: if split_diff {
+                &doc.hunk_starts
+            } else {
+                &doc.inline_hunk_starts
+            },
+            staged,
+            // Discarding rewrites the file, under edits that are not saved yet.
+            can_discard: !staged && !tab.is_dirty(),
+        })
+    }
+
+    fn show(&self, ui: &mut Ui, row_rect: Rect, row: usize, commands: &mut Vec<UiCommand>) {
+        let Ok(index) = self.starts.binary_search(&row) else {
+            return;
+        };
+        let hunk = || HunkRef {
+            path: self.path.to_owned(),
+            orig_path: self.orig_path.map(str::to_owned),
+            index,
+            fingerprint: self.fingerprint,
+        };
+        let run = |action| UiCommand::RunAction {
+            repo_root: self.repo_root.to_path_buf(),
+            action: GitActionKind::Hunk(action, hunk()),
+        };
+        // A child of its own, so the buttons do not move the rows below.
+        let mut buttons = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("hunk_buttons", index))
+                .max_rect(row_rect.shrink2(vec2(6.0, 1.0)))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        buttons.spacing_mut().button_padding = vec2(5.0, 0.0);
+        buttons.spacing_mut().interact_size.y = row_rect.height() - 2.0;
+        let mut button = |text: &str, color| {
+            let label = RichText::new(text).size(10.5).color(color);
+            buttons
+                .add(egui::Button::new(label).fill(theme::BG_RAISED))
+                .clicked()
+        };
+        if self.staged {
+            if button("Unstage hunk", theme::TEXT_PRIMARY) {
+                commands.push(run(HunkAction::Unstage));
+            }
+            return;
+        }
+        if self.can_discard && button("Discard hunk", theme::STATUS_DELETED) {
+            commands.push(UiCommand::RequestDiscardHunk {
+                repo_root: self.repo_root.to_path_buf(),
+                hunk: hunk(),
+            });
+        }
+        if button("Stage hunk", theme::STATUS_ADDED) {
+            commands.push(run(HunkAction::Stage));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_split_diff(
     ui: &mut Ui,
@@ -873,6 +969,8 @@ fn show_split_diff(
     current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
+    hunks: Option<&HunkButtons>,
+    commands: &mut Vec<UiCommand>,
 ) {
     let row_height = (font_size + 5.0).ceil();
     let needle = search_highlight::search_needle(true, search_query);
@@ -941,6 +1039,9 @@ fn show_split_diff(
                 *h_scroll,
             );
 
+            if let Some(hunks) = hunks {
+                hunks.show(ui, rect, idx, commands);
+            }
             if resp.secondary_clicked() {
                 let text = row
                     .right
@@ -1061,6 +1162,8 @@ fn show_inline_diff(
     current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
+    hunks: Option<&HunkButtons>,
+    commands: &mut Vec<UiCommand>,
 ) {
     let row_height = (font_size + 5.0).ceil();
     let needle = search_highlight::search_needle(true, search_query);
@@ -1179,6 +1282,9 @@ fn show_inline_diff(
             search_highlight::paint_hits(&code_painter, &hits, current_match == Some(idx));
             code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
 
+            if let Some(hunks) = hunks {
+                hunks.show(ui, rect, idx, commands);
+            }
             if resp.secondary_clicked() {
                 let line_text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
                 ui.ctx().copy_text(line_text);

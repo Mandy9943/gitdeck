@@ -95,6 +95,7 @@ impl GitDeckApp {
         tab.title = title;
         tab.subtitle = "Herdr agent".to_owned();
         tab.loading = false;
+        tab.stale = false;
         tab.agent = Some(AgentTabState::new(address));
         tab
     }

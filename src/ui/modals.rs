@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use egui::{Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Color32, Context, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
 
 use gitdeck::dictation::model::{DownloadProgress, models_root};
 
 use crate::git::ChangeKind;
+use crate::git::hunk::HunkAction;
 use crate::git::worktree::{TreeRoot, join_rel};
 use crate::theme;
 use crate::ui::{ModalState, UiCommand};
@@ -146,6 +147,103 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
             if resp.backdrop_response.clicked() || esc {
                 close = true;
             }
+        }
+        ModalState::ConfirmDiscardHunk { repo_root, hunk } => {
+            let discard = UiCommand::RunAction {
+                repo_root: repo_root.clone(),
+                action: GitActionKind::Hunk(HunkAction::Discard, hunk.clone()),
+            };
+            close = show_choice(
+                ctx,
+                "Discard Hunk",
+                &format!(
+                    "This change in \"{}\" will be permanently discarded.",
+                    hunk.path
+                ),
+                [("Discard Hunk", theme::STATUS_DELETED, discard)],
+                commands,
+            );
+        }
+        ModalState::ConfirmResolve {
+            repo_root,
+            path,
+            side,
+            operation,
+        } => {
+            let resolve = UiCommand::RunAction {
+                repo_root: repo_root.clone(),
+                action: GitActionKind::ResolveConflict {
+                    path: path.clone(),
+                    side: *side,
+                },
+            };
+            close = show_choice(
+                ctx,
+                "Resolve Conflict",
+                &format!(
+                    "\"{path}\" will be replaced by {}. Anything already merged by hand in it is lost.",
+                    side.describe(*operation)
+                ),
+                [("Replace File", theme::STATUS_DELETED, resolve)],
+                commands,
+            );
+        }
+        ModalState::ConfirmAbort {
+            repo_root,
+            repo_name,
+            operation,
+        } => {
+            let abort = UiCommand::RunAction {
+                repo_root: repo_root.clone(),
+                action: GitActionKind::AbortOperation(*operation),
+            };
+            close = show_choice(
+                ctx,
+                &format!("Abort {}", operation.command()),
+                &format!(
+                    "\"{repo_name}\" goes back to how it was before. Conflicts you already resolved are lost."
+                ),
+                [("Abort", theme::STATUS_DELETED, abort)],
+                commands,
+            );
+        }
+        ModalState::ConfirmOverwrite { tab_id, title } => {
+            close = show_choice(
+                ctx,
+                "File Changed on Disk",
+                &format!(
+                    "\"{title}\" was changed or deleted by another program (an agent, for example) since you started editing. Which version do you want?"
+                ),
+                [
+                    (
+                        "Overwrite with Mine",
+                        theme::STATUS_DELETED,
+                        UiCommand::OverwriteFile(*tab_id),
+                    ),
+                    (
+                        "Drop My Edits",
+                        theme::STATUS_DELETED,
+                        UiCommand::ReloadFromDisk(*tab_id),
+                    ),
+                ],
+                commands,
+            );
+        }
+        ModalState::ConfirmQuit { dirty_count } => {
+            close = show_choice(
+                ctx,
+                "Unsaved Changes",
+                &format!("{dirty_count} tab(s) have unsaved edits. Save them before quitting?"),
+                [
+                    (
+                        "Discard & Quit",
+                        theme::STATUS_DELETED,
+                        UiCommand::QuitWithoutSaving,
+                    ),
+                    ("Save All & Quit", theme::ACCENT, UiCommand::SaveAllAndQuit),
+                ],
+                commands,
+            );
         }
         ModalState::ConfirmCloseTab { tab_idx, title } => {
             let idx = *tab_idx;
@@ -692,6 +790,42 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
     if close {
         *modal = None;
     }
+}
+
+/// A question with Cancel and one button per choice. True when it was answered.
+fn show_choice<const N: usize>(
+    ctx: &Context,
+    title: &str,
+    question: &str,
+    choices: [(&str, Color32, UiCommand); N],
+    commands: &mut Vec<UiCommand>,
+) -> bool {
+    let mut answered = false;
+    let resp = Modal::new(Id::unique("choice_modal")).show(ctx, |ui| {
+        ui.set_min_width(400.0);
+        ui.set_max_width(480.0);
+        ui.label(
+            RichText::new(title)
+                .strong()
+                .size(15.0)
+                .color(theme::TEXT_BRIGHT),
+        );
+        ui.add_space(6.0);
+        ui.label(RichText::new(question).color(theme::TEXT_PRIMARY));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            answered |= ui.button("Cancel").clicked();
+            for (label, fill, command) in choices {
+                let button =
+                    egui::Button::new(RichText::new(label).color(theme::ON_ACCENT)).fill(fill);
+                if ui.add(button).clicked() {
+                    commands.push(command);
+                    answered = true;
+                }
+            }
+        });
+    });
+    answered || resp.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape))
 }
 
 /// The prompt Claude agents get on launch: editable, and copyable for agents that

@@ -21,6 +21,7 @@ pub fn show_toolbar(
     branch_filter: &mut String,
     font_size: f32,
     discovering: bool,
+    fetching_all: bool,
     commands: &mut Vec<UiCommand>,
 ) {
     let frame = Frame::NONE
@@ -120,6 +121,18 @@ pub fn show_toolbar(
             .clicked()
             {
                 commands.push(UiCommand::RefreshAll);
+            }
+            let fetch_label = if fetching_all {
+                "Fetching..."
+            } else {
+                "Fetch all"
+            };
+            if ui
+                .add_enabled(!fetching_all, egui::Button::new(fetch_label))
+                .on_hover_text("git fetch --all --prune in every enabled repository")
+                .clicked()
+            {
+                commands.push(UiCommand::FetchAll);
             }
 
             ui.separator();

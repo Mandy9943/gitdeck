@@ -67,6 +67,7 @@ pub struct GitDeckApp {
     discovering: bool,
     generation: u64,
     next_tab_id: u64,
+    next_load_id: u64,
     tabs: Vec<OpenTab>,
     active_tab: Option<usize>,
     h_scroll: f32,
@@ -76,6 +77,9 @@ pub struct GitDeckApp {
     watcher: RepoWatcher,
     workspace_watcher: WorkspaceWatcher,
     was_focused: bool,
+    /// The user already decided about unsaved edits; let the window close.
+    quitting: bool,
+    fetching_all: bool,
     last_focus_refresh: Instant,
     layout_dirty: bool,
     herdr: HerdrHandle,
@@ -121,6 +125,7 @@ impl GitDeckApp {
             discovering: false,
             generation: 0,
             next_tab_id: 1,
+            next_load_id: 0,
             tabs: Vec::new(),
             active_tab: None,
             h_scroll: 0.0,
@@ -130,6 +135,8 @@ impl GitDeckApp {
             watcher: RepoWatcher::empty(),
             workspace_watcher: WorkspaceWatcher::empty(),
             was_focused: true,
+            quitting: false,
+            fetching_all: false,
             last_focus_refresh: Instant::now(),
             layout_dirty: false,
             herdr,
@@ -158,7 +165,7 @@ impl GitDeckApp {
     }
 
     fn request_open_workspace(&mut self, root: PathBuf) {
-        let dirty_count = self.tabs.iter().filter(|t| t.is_dirty()).count();
+        let dirty_count = self.dirty_count();
         if dirty_count > 0 {
             self.modal = Some(ModalState::ConfirmCloseWorkspace {
                 target: root,
@@ -181,6 +188,7 @@ impl GitDeckApp {
         }
 
         self.modal = None;
+        self.fetching_all = false;
         self.generation = self.generation.wrapping_add(1);
         self.workspace = Some(canonical.clone());
         self.workspace_input = canonical.display().to_string();
@@ -769,6 +777,11 @@ fn prune_commit_files_cache(repo: &mut RepoUiState) {
 }
 
 impl eframe::App for GitDeckApp {
+    /// Also runs while the window is minimized, unlike `ui`.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.guard_window_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
@@ -809,6 +822,7 @@ impl eframe::App for GitDeckApp {
             &mut self.branch_filter,
             self.config.font_size,
             self.discovering,
+            self.fetching_all,
             &mut commands,
         );
 
@@ -863,6 +877,7 @@ impl eframe::App for GitDeckApp {
         }
 
         self.process_commands(commands, &ctx);
+        self.load_active_tab();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

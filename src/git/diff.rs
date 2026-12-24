@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use similar::{ChangeTag, DiffOp, InlineChangeOptions, TextDiff};
 
+use super::hunk::diff_fingerprint;
 use super::runner::run_git_read;
 use super::{
     DiffDocument, DiffLineKind, DiffRow, DiffSideLine, DiffSource, InlineRow, InlineSpan,
@@ -164,6 +165,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
                     is_too_large: !is_binary,
                     is_valid_utf8: false,
                     file_size_bytes: estimated_bytes,
+                    fingerprint: 0,
                 },
                 left_raw: String::new(),
                 right_raw: String::new(),
@@ -242,6 +244,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
                 is_too_large,
                 is_valid_utf8,
                 file_size_bytes,
+                fingerprint: 0,
             },
             left_raw: String::new(),
             right_raw: String::new(),
@@ -571,6 +574,7 @@ pub fn build_diff_document(
         is_too_large: false,
         is_valid_utf8,
         file_size_bytes,
+        fingerprint: diff_fingerprint(left_raw, right_raw),
     }
 }
 

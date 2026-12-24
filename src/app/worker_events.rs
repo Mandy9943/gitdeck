@@ -37,19 +37,7 @@ impl GitDeckApp {
                         continue;
                     }
                     if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if status_seq < repo.status_seq {
-                            continue;
-                        }
-                        repo.entry.loading = false;
-                        match result {
-                            Ok(st) => {
-                                repo.entry.status = st;
-                                repo.entry.error = None;
-                            }
-                            Err(err) => {
-                                repo.entry.error = Some(err);
-                            }
-                        }
+                        repo.apply_status(status_seq, result);
                     }
                 }
                 WorkerEvent::LogLoaded {
@@ -103,12 +91,18 @@ impl GitDeckApp {
                 WorkerEvent::DiffLoaded {
                     generation,
                     tab_id,
+                    load_id,
                     result,
                 } => {
                     if generation != self.generation {
                         continue;
                     }
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if let Some(tab) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == tab_id && t.load_id == Some(load_id))
+                    {
+                        tab.load_id = None;
                         tab.loading = false;
                         match result {
                             Ok(payload) => {
@@ -183,25 +177,25 @@ impl GitDeckApp {
                     result,
                     status_after,
                     refresh_log,
+                    changed_checkout,
                 } => {
                     if generation != self.generation {
                         continue;
                     }
+                    let mut outdated = false;
                     if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if status_seq >= repo.status_seq {
+                        if changed_checkout {
                             repo.action_busy = false;
-                            if let Some(st_res) = status_after {
-                                match st_res {
-                                    Ok(st) => {
-                                        repo.entry.status = st;
-                                        repo.entry.error = None;
-                                    }
-                                    Err(e) => repo.entry.error = Some(e),
-                                }
-                            }
+                        }
+                        // A refresh asked for meanwhile may have read the repo before
+                        // the action ended, and its answer would hide this one.
+                        outdated = status_seq != repo.status_seq;
+                        if let Some(status) = status_after {
+                            repo.apply_status(status_seq, status);
                         }
                         if label == "Commit" && result.is_ok() {
                             repo.commit_message.clear();
+                            repo.amend = false;
                         }
                     }
 
@@ -225,10 +219,22 @@ impl GitDeckApp {
                         }
                     }
 
+                    if outdated {
+                        self.refresh_repo_status(&repo_root);
+                    }
                     self.refresh_open_working_tabs(Some(&repo_root));
                     if refresh_log {
                         self.request_log(&repo_root, false);
                     }
+                }
+                WorkerEvent::FetchAllFinished {
+                    generation,
+                    results,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    self.finish_fetch_all(results);
                 }
                 WorkerEvent::FolderPicked(Some(path)) => {
                     self.request_open_workspace(path);
@@ -291,6 +297,30 @@ impl GitDeckApp {
 
         if need_watcher_sync {
             self.sync_watcher(ctx);
+        }
+    }
+
+    fn finish_fetch_all(&mut self, results: Vec<(PathBuf, Result<String, String>)>) {
+        self.fetching_all = false;
+        let total = results.len();
+        let mut failures = Vec::new();
+        for (repo_root, result) in results {
+            self.refresh_repo_status(&repo_root);
+            if let Err(err) = result {
+                failures.push(format!("{}\n{err}", repo_root.display()));
+            }
+        }
+        if let Some(active) = self.active_repo_root.clone() {
+            self.request_log(&active, false);
+        }
+        if failures.is_empty() {
+            self.push_toast(format!("Fetched {total} repositories"), None, false);
+        } else {
+            self.push_toast(
+                format!("Fetch failed in {} of {total} repositories", failures.len()),
+                Some(failures.join("\n\n")),
+                true,
+            );
         }
     }
 }

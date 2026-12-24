@@ -3,7 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gitdeck::git::{ChangeKind, DiffSource, actions, diff, discovery, log, status, worktree};
+use gitdeck::git::hunk::{HunkAction, HunkRef, apply_hunk};
+use gitdeck::git::{
+    ChangeKind, ConflictSide, DiffSource, RepoOperation, actions, diff, discovery, log, status,
+    worktree,
+};
 
 struct TempWorkspace {
     path: PathBuf,
@@ -116,9 +120,9 @@ fn multi_repo_end_to_end_workflow() {
     .doc;
     assert_eq!(staged_diff.additions, 2);
 
-    actions::commit(&backend, "feat: initial backend").unwrap();
+    actions::commit(&backend, "feat: initial backend", false).unwrap();
     actions::stage_file(&frontend, "README.md").unwrap();
-    actions::commit(&frontend, "chore: initial frontend").unwrap();
+    actions::commit(&frontend, "chore: initial frontend", false).unwrap();
 
     // 3. Create branch, modify file, check Unstaged diff, commit, verify log & commit files
     actions::create_branch(&backend, "fix/parser", None).unwrap();
@@ -148,7 +152,7 @@ fn multi_repo_end_to_end_workflow() {
     assert_eq!(unstaged_diff.deletions, 2);
 
     actions::stage_all(&backend).unwrap();
-    actions::commit(&backend, "fix(parser): bump version").unwrap();
+    actions::commit(&backend, "fix(parser): bump version", false).unwrap();
 
     let commits = log::get_commit_log(&backend, 50, 0, true).unwrap();
     assert_eq!(commits.len(), 2);
@@ -279,4 +283,176 @@ fn workspace_tree_reaches_files_outside_every_repo() {
     worktree::create_file(&ws.path, "docs/new.txt").unwrap();
     assert!(ws.path.join("docs/new.txt").exists());
     assert!(worktree::create_file(&ws.path, "services/api/.git/config").is_err());
+}
+
+fn commit_file(repo: &Path, path: &str, text: &str) {
+    let full = repo.join(path);
+    fs::create_dir_all(full.parent().unwrap()).unwrap();
+    fs::write(full, text).unwrap();
+    actions::stage_file(repo, path).unwrap();
+    actions::commit(repo, "edit", false).unwrap();
+}
+
+fn read(repo: &Path, path: &str) -> String {
+    fs::read_to_string(repo.join(path)).unwrap()
+}
+
+#[test]
+fn file_actions_touch_only_the_exact_path() {
+    let ws = TempWorkspace::new("paths");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    // As a git pattern, `[id]` also matches the folder `i`.
+    commit_file(&repo, "app/[id]/page.ts", "old\n");
+    commit_file(&repo, "app/i/page.ts", "old\n");
+    fs::write(repo.join("app/[id]/page.ts"), "new\n").unwrap();
+    fs::write(repo.join("app/i/page.ts"), "new\n").unwrap();
+
+    let changes = status::get_repo_status(&repo).unwrap().unstaged;
+    let dynamic = changes.iter().find(|c| c.path.contains("[id]")).unwrap();
+    actions::discard_file(&repo, dynamic).unwrap();
+
+    assert_eq!(read(&repo, "app/[id]/page.ts"), "old\n");
+    assert_eq!(read(&repo, "app/i/page.ts"), "new\n");
+}
+
+#[test]
+fn unstaging_a_rename_also_unstages_the_old_name() {
+    let ws = TempWorkspace::new("rename");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    commit_file(&repo, "old.txt", "some content\n");
+    run_git(&repo, &["mv", "old.txt", "new.txt"]);
+
+    let staged = status::get_repo_status(&repo).unwrap().staged;
+    assert_eq!(staged[0].orig_path.as_deref(), Some("old.txt"));
+    actions::unstage_file(&repo, "new.txt", staged[0].orig_path.as_deref()).unwrap();
+
+    assert!(status::get_repo_status(&repo).unwrap().staged.is_empty());
+}
+
+#[test]
+fn a_hunk_is_staged_unstaged_and_discarded_on_its_own() {
+    let ws = TempWorkspace::new("hunks");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    let path = "f.txt";
+    commit_file(&repo, path, "a\nb\nc\nd\ne");
+    fs::write(repo.join(path), "A\nb\nc\nd\nE\nextra").unwrap();
+
+    let hunk = |source: DiffSource, index: usize| HunkRef {
+        path: path.to_owned(),
+        orig_path: None,
+        index,
+        fingerprint: diff::load_diff(&repo, source, false)
+            .unwrap()
+            .doc
+            .fingerprint,
+    };
+    let unstaged = || DiffSource::Unstaged { path: path.into() };
+    let staged = || DiffSource::Staged {
+        path: path.into(),
+        orig_path: None,
+    };
+    let index_text = || {
+        let doc = diff::load_diff(&repo, staged(), false).unwrap();
+        doc.right_raw
+    };
+
+    apply_hunk(&repo, HunkAction::Stage, &hunk(unstaged(), 1)).unwrap();
+    assert_eq!(index_text(), "a\nb\nc\nd\nE\nextra");
+    assert_eq!(read(&repo, path), "A\nb\nc\nd\nE\nextra");
+
+    apply_hunk(&repo, HunkAction::Unstage, &hunk(staged(), 0)).unwrap();
+    assert_eq!(index_text(), "a\nb\nc\nd\ne");
+
+    // Checked out with CRLF, stored with LF: a hunk would mix both in the file.
+    fs::write(repo.join(".gitattributes"), "f.txt eol=crlf\n").unwrap();
+    let converted = hunk(unstaged(), 0);
+    assert!(apply_hunk(&repo, HunkAction::Discard, &converted).is_err());
+    fs::remove_file(repo.join(".gitattributes")).unwrap();
+
+    let seen = hunk(unstaged(), 0);
+    apply_hunk(&repo, HunkAction::Discard, &seen).unwrap();
+    assert_eq!(read(&repo, path), "a\nb\nc\nd\nE\nextra");
+
+    // The same reference again: the file is no longer the one it was taken from.
+    assert!(apply_hunk(&repo, HunkAction::Discard, &seen).is_err());
+    assert_eq!(read(&repo, path), "a\nb\nc\nd\nE\nextra");
+}
+
+#[test]
+fn a_conflicted_merge_is_resolved_or_aborted() {
+    let ws = TempWorkspace::new("conflict");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    commit_file(&repo, "both.txt", "base\n");
+    commit_file(&repo, "gone.txt", "base\n");
+    actions::create_branch(&repo, "feature", None).unwrap();
+    commit_file(&repo, "both.txt", "theirs\n");
+    run_git(&repo, &["rm", "-q", "gone.txt"]);
+    actions::commit(&repo, "remove", false).unwrap();
+    actions::switch_branch(&repo, "main", false).unwrap();
+    commit_file(&repo, "both.txt", "ours\n");
+    commit_file(&repo, "gone.txt", "ours\n");
+    let merge = || {
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["merge", "feature"])
+            .output()
+            .unwrap()
+    };
+
+    merge();
+    let st = status::get_repo_status(&repo).unwrap();
+    assert_eq!(st.operation, Some(RepoOperation::Merge));
+    assert_eq!(st.conflicted.len(), 2);
+    actions::abort_operation(&repo, RepoOperation::Merge).unwrap();
+    let st = status::get_repo_status(&repo).unwrap();
+    assert_eq!(st.operation, None);
+    assert_eq!(read(&repo, "both.txt"), "ours\n");
+
+    merge();
+    actions::resolve_conflict(&repo, "gone.txt", ConflictSide::Ours).unwrap();
+    assert_eq!(read(&repo, "gone.txt"), "ours\n");
+    // Staged as it is, with the conflict markers in it.
+    actions::stage_file(&repo, "both.txt").unwrap();
+    let err = actions::continue_operation(&repo, RepoOperation::Merge).unwrap_err();
+    assert!(err.contains("both.txt"), "{err}");
+    actions::abort_operation(&repo, RepoOperation::Merge).unwrap();
+
+    merge();
+    actions::resolve_conflict(&repo, "both.txt", ConflictSide::Theirs).unwrap();
+    // Their side deleted this one, so keeping theirs removes it.
+    actions::resolve_conflict(&repo, "gone.txt", ConflictSide::Theirs).unwrap();
+    actions::continue_operation(&repo, RepoOperation::Merge).unwrap();
+    let st = status::get_repo_status(&repo).unwrap();
+    assert_eq!(st.operation, None);
+    assert!(!st.has_changes());
+    assert_eq!(read(&repo, "both.txt"), "theirs\n");
+    assert!(!repo.join("gone.txt").exists());
+}
+
+#[test]
+fn stash_and_amend_keep_the_work() {
+    let ws = TempWorkspace::new("stash");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    commit_file(&repo, "a.txt", "one\n");
+    fs::write(repo.join("new.txt"), "untracked\n").unwrap();
+
+    actions::stash_push(&repo).unwrap();
+    assert!(!repo.join("new.txt").exists());
+    assert_eq!(status::get_repo_status(&repo).unwrap().stash_count, 1);
+    actions::stash_pop(&repo).unwrap();
+    assert_eq!(read(&repo, "new.txt"), "untracked\n");
+
+    actions::stage_file(&repo, "new.txt").unwrap();
+    actions::commit(&repo, "", true).unwrap();
+    let commits = log::get_commit_log(&repo, 10, 0, false).unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].subject, "edit");
+    let files = log::get_commit_files(&repo, &commits[0].hash).unwrap();
+    assert_eq!(files.len(), 2);
 }
