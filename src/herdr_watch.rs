@@ -98,7 +98,9 @@ impl AgentWatch {
         self.start_missing(ctx);
         for (address, session) in &self.observers {
             let text = session.view().parser.screen().contents();
-            changed |= self.tracker.update(address, screen_activity(&text));
+            if let Some(activity) = screen_activity(&text) {
+                changed |= self.tracker.update(address, activity);
+            }
         }
         for address in on_view {
             changed |= self.tracker.mark_seen(address);

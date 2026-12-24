@@ -18,23 +18,27 @@ pub enum ScreenActivity {
 const STATUS_ROWS: usize = 8;
 
 /// Claude Code and Codex print "esc to interrupt" only while a turn runs; their
-/// confirmations are numbered menus starting at "1. Yes".
-pub fn screen_activity(screen: &str) -> ScreenActivity {
+/// confirmations are numbered menus starting at "1. Yes". A blank screen tells nothing:
+/// the observer has not received it yet, or the agent is about to redraw it.
+pub fn screen_activity(screen: &str) -> Option<ScreenActivity> {
     let mut bottom: Vec<&str> = screen
         .lines()
         .rev()
         .filter(|l| !l.trim().is_empty())
         .take(STATUS_ROWS)
         .collect();
+    if bottom.is_empty() {
+        return None;
+    }
     bottom.reverse();
     let text = bottom.join("\n").to_lowercase();
-    if text.contains("esc to interrupt") {
+    Some(if text.contains("esc to interrupt") {
         ScreenActivity::Working
     } else if text.contains("1. yes") {
         ScreenActivity::Asking
     } else {
         ScreenActivity::Quiet
-    }
+    })
 }
 
 #[derive(Default)]
@@ -103,22 +107,23 @@ mod tests {
     #[test]
     fn reads_the_agent_from_its_screen() {
         let working = "● Bash(cargo test)\n· Puzzling… (8s · ↓ 413 tokens)\n  auto mode on · esc to interrupt\n";
-        assert_eq!(screen_activity(working), ScreenActivity::Working);
+        assert_eq!(screen_activity(working), Some(ScreenActivity::Working));
         let codex = "• Working (12s • Esc to interrupt)\n";
-        assert_eq!(screen_activity(codex), ScreenActivity::Working);
+        assert_eq!(screen_activity(codex), Some(ScreenActivity::Working));
         let asking = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
-        assert_eq!(screen_activity(asking), ScreenActivity::Asking);
+        assert_eq!(screen_activity(asking), Some(ScreenActivity::Asking));
         let trust = "❯ 1. Yes, I trust this folder\n  2. No, exit\n";
-        assert_eq!(screen_activity(trust), ScreenActivity::Asking);
+        assert_eq!(screen_activity(trust), Some(ScreenActivity::Asking));
         let idle = "* Brewed for 12s · done 7:53 PM\n❯ \n  auto mode on (shift+tab to cycle)\n";
-        assert_eq!(screen_activity(idle), ScreenActivity::Quiet);
+        assert_eq!(screen_activity(idle), Some(ScreenActivity::Quiet));
         let quoted =
             "the footer says esc to interrupt\n1. Yes, rename it\na\nb\nc\nd\ne\nf\ng\n❯ \n";
         assert_eq!(
             screen_activity(quoted),
-            ScreenActivity::Quiet,
+            Some(ScreenActivity::Quiet),
             "only the bottom rows count"
         );
+        assert_eq!(screen_activity("\n  \n"), None, "not drawn yet");
     }
 
     #[test]
