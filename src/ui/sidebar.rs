@@ -8,10 +8,10 @@ use egui::{
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
-use crate::ui::containers::{DockerView, show_containers};
 use crate::git::worktree::{TreeRoot, join_rel};
-use crate::git::{ChangeKind, DiffSource, FileChange};
+use crate::git::{ChangeKind, ConflictSide, DiffSource, FileChange, RepoOperation};
 use crate::theme;
+use crate::ui::containers::{DockerView, show_containers};
 use crate::ui::icons::{self, Glyph};
 use crate::ui::{
     DirListing, FileTreeState, RepoUiState, UiCommand, clickable_row, file_location_menu,
@@ -195,6 +195,10 @@ fn show_repo_card(
                 ui.label(RichText::new(err).small().color(theme::STATUS_ERROR));
             }
 
+            if repo.entry.enabled {
+                show_pending_work(ui, repo, commands);
+            }
+
             let has_changes = repo.entry.status.total_changes() > 0;
             if repo.entry.enabled && has_changes && repo.changes_expanded {
                 show_repo_card_changes(ui, repo, commands);
@@ -206,6 +210,57 @@ fn show_repo_card(
                 show_repo_card_files(ui, repo, commands);
             }
         });
+}
+
+/// What the repo has waiting besides its changes: a merge or rebase half done, a stash.
+fn show_pending_work(ui: &mut Ui, repo: &RepoUiState, commands: &mut Vec<UiCommand>) {
+    let status = &repo.entry.status;
+    let repo_root = &repo.entry.root;
+    if let Some(operation) = status.operation {
+        let conflicts = status.conflicted.len();
+        let detail = if conflicts > 0 {
+            format!("{} · {conflicts} in conflict", operation.command())
+        } else {
+            format!("{} · ready to continue", operation.command())
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(detail)
+                    .size(11.0)
+                    .color(theme::STATUS_MODIFIED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_action(ui, "abort", "Go back to how the repository was before").clicked() {
+                    commands.push(UiCommand::RequestAbort {
+                        repo_root: repo_root.clone(),
+                        repo_name: repo.entry.name.clone(),
+                        operation,
+                    });
+                }
+                if conflicts == 0
+                    && text_action(ui, "continue", "Finish with the resolved files").clicked()
+                {
+                    commands.push(UiCommand::RunAction {
+                        repo_root: repo_root.clone(),
+                        action: GitActionKind::ContinueOperation(operation),
+                    });
+                }
+            });
+        });
+    }
+    if status.stash_count > 0 {
+        ui.horizontal(|ui| {
+            ui.label(section_label(format!("STASHED · {}", status.stash_count)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_action(ui, "pop", "Bring back the latest stash").clicked() {
+                    commands.push(UiCommand::RunAction {
+                        repo_root: repo_root.clone(),
+                        action: GitActionKind::StashPop,
+                    });
+                }
+            });
+        });
+    }
 }
 
 fn show_repo_card_header(
@@ -255,8 +310,14 @@ fn show_repo_card_header(
             } else {
                 (theme::TEXT_MUTED, "Browse and edit any file")
             };
-            if icons::glyph_button(ui, Glyph::Folder, vec2(18.0, 18.0), tree_color, tree_tooltip)
-                .clicked()
+            if icons::glyph_button(
+                ui,
+                Glyph::Folder,
+                vec2(18.0, 18.0),
+                tree_color,
+                tree_tooltip,
+            )
+            .clicked()
             {
                 commands.push(UiCommand::ToggleFileTree(repo_root.clone()));
             }
@@ -402,14 +463,21 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
         .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| {
             ui.label(
-                RichText::new(format!("{} agent{}", reporting.len(), if reporting.len() == 1 { "" } else { "s" }))
-                    .size(11.0)
-                    .strong()
-                    .color(theme::ON_ACCENT),
+                RichText::new(format!(
+                    "{} agent{}",
+                    reporting.len(),
+                    if reporting.len() == 1 { "" } else { "s" }
+                ))
+                .size(11.0)
+                .strong()
+                .color(theme::ON_ACCENT),
             );
         })
         .response
-        .on_hover_text(format!("Herdr: most urgent is {}", theme::agent_state_label(worst)));
+        .on_hover_text(format!(
+            "Herdr: most urgent is {}",
+            theme::agent_state_label(worst)
+        ));
 }
 
 /// Every agent in one list, most urgent first, named by where it works.
@@ -582,8 +650,14 @@ fn show_view_switch(ui: &mut Ui, containers: bool, commands: &mut Vec<UiCommand>
 
 fn terminal_button(ui: &mut Ui, folder: &Path, commands: &mut Vec<UiCommand>) {
     let tooltip = "New terminal here (ctrl+shift+t)";
-    if icons::glyph_button(ui, Glyph::Terminal, vec2(18.0, 18.0), theme::TEXT_MUTED, tooltip)
-        .clicked()
+    if icons::glyph_button(
+        ui,
+        Glyph::Terminal,
+        vec2(18.0, 18.0),
+        theme::TEXT_MUTED,
+        tooltip,
+    )
+    .clicked()
     {
         commands.push(UiCommand::NewTerminal(folder.to_path_buf()));
     }
@@ -606,21 +680,33 @@ fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<U
     for agent in terminals {
         let state = agent.agent_state();
         let dimmed = !agent.is_agent();
-        let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
+        let name_color = if dimmed {
+            theme::TEXT_MUTED
+        } else {
+            theme::TEXT_PRIMARY
+        };
         let resp = clickable_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
             ui.painter()
                 .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
             ui.add(
-                Label::new(RichText::new(agent.display_name()).size(12.0).color(name_color))
-                    .truncate(),
+                Label::new(
+                    RichText::new(agent.display_name())
+                        .size(12.0)
+                        .color(name_color),
+                )
+                .truncate(),
             );
             if let Some(fg) = &agent.foreground {
                 ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
             }
         })
-        .on_hover_text(format!("{} · {}", agent.address, theme::agent_state_label(state)));
+        .on_hover_text(format!(
+            "{} · {}",
+            agent.address,
+            theme::agent_state_label(state)
+        ));
         if state == AgentState::NeedsYou
             && let Some(status) = &agent.status
         {
@@ -664,7 +750,15 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
             });
         });
         for change in &status.staged {
-            show_change_row(ui, &repo_root, &repo_name, change, true, commands);
+            show_change_row(
+                ui,
+                &repo_root,
+                &repo_name,
+                change,
+                true,
+                status.operation,
+                commands,
+            );
         }
     }
 
@@ -679,6 +773,19 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
                         action: GitActionKind::StageAll,
                     });
                 }
+                if status.conflicted.is_empty()
+                    && text_action(
+                        ui,
+                        "stash",
+                        "Put away all changes, untracked files included",
+                    )
+                    .clicked()
+                {
+                    commands.push(UiCommand::RunAction {
+                        repo_root: repo_root.clone(),
+                        action: GitActionKind::StashPush,
+                    });
+                }
             });
         });
         let working = status
@@ -687,7 +794,15 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
             .chain(&status.unstaged)
             .chain(&status.untracked);
         for change in working {
-            show_change_row(ui, &repo_root, &repo_name, change, false, commands);
+            show_change_row(
+                ui,
+                &repo_root,
+                &repo_name,
+                change,
+                false,
+                status.operation,
+                commands,
+            );
         }
     }
 
@@ -701,16 +816,37 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
             .hint_text(format!("Commit message for \"{}\"", status.branch)),
     );
 
+    let can_amend = repo.can_amend();
+    repo.amend &= can_amend;
+    ui.add_enabled(
+        can_amend,
+        egui::Checkbox::new(
+            &mut repo.amend,
+            RichText::new("Amend last commit").size(11.0),
+        ),
+    )
+    .on_hover_text("An empty message keeps the one it has")
+    .on_disabled_hover_text(
+        "The last commit is already pushed, or a merge or rebase is in progress",
+    );
+
     let ctrl_enter = msg_resp.has_focus()
         && ui.input(|i| {
             i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter)
         });
 
     let has_message = !repo.commit_message.trim().is_empty();
-    let can_commit = !repo.action_busy && staged_count > 0 && has_message;
+    let can_commit = !repo.action_busy
+        && if repo.amend {
+            staged_count > 0 || has_message
+        } else {
+            staged_count > 0 && has_message
+        };
 
     let btn_label = if repo.action_busy {
         "Working...".to_owned()
+    } else if repo.amend {
+        "Amend last commit · Ctrl+Enter".to_owned()
     } else if staged_count == 0 {
         "Nothing staged".to_owned()
     } else {
@@ -731,7 +867,10 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
     if can_commit && (commit_btn.clicked() || ctrl_enter) {
         commands.push(UiCommand::RunAction {
             repo_root,
-            action: GitActionKind::Commit(repo.commit_message.clone()),
+            action: GitActionKind::Commit {
+                message: repo.commit_message.clone(),
+                amend: repo.amend,
+            },
         });
     }
 }
@@ -744,7 +883,13 @@ fn show_repo_card_files(ui: &mut Ui, repo: &RepoUiState, commands: &mut Vec<UiCo
         repo_dirs: HashSet::new(),
     };
     ui.add_space(2.0);
-    tree_header(ui, "FILES", "Create a file in the repository root", &tree, commands);
+    tree_header(
+        ui,
+        "FILES",
+        "Create a file in the repository root",
+        &tree,
+        commands,
+    );
     show_tree_dir(ui, &tree, "", 0, commands);
 }
 
@@ -849,7 +994,12 @@ fn show_tree_dir(
     }
     if entries.len() > MAX_TREE_ROWS_PER_DIR {
         let hidden = entries.len() - MAX_TREE_ROWS_PER_DIR;
-        tree_note(ui, indent, &format!("{hidden} more not shown"), theme::TEXT_MUTED);
+        tree_note(
+            ui,
+            indent,
+            &format!("{hidden} more not shown"),
+            theme::TEXT_MUTED,
+        );
     }
 }
 
@@ -887,8 +1037,13 @@ fn show_tree_dir_row(
         } else {
             Glyph::ChevronRight
         };
-        let arrow_resp =
-            icons::glyph_button(ui, arrow, vec2(16.0, 16.0), theme::TEXT_MUTED, "Expand/Collapse");
+        let arrow_resp = icons::glyph_button(
+            ui,
+            arrow,
+            vec2(16.0, 16.0),
+            theme::TEXT_MUTED,
+            "Expand/Collapse",
+        );
         let name_resp = tree_name_label(ui, name, path);
         if tree.repo_dirs.contains(path) {
             ui.label(RichText::new("repo").size(10.5).color(theme::ACCENT))
@@ -949,16 +1104,41 @@ fn show_tree_file_row(
     });
 }
 
+fn show_conflict_sides(
+    ui: &mut Ui,
+    repo_root: &Path,
+    path: &str,
+    operation: Option<RepoOperation>,
+    commands: &mut Vec<UiCommand>,
+) {
+    for (label, side) in [
+        ("theirs", ConflictSide::Theirs),
+        ("ours", ConflictSide::Ours),
+    ] {
+        let tooltip = format!("Keep {}", side.describe(operation));
+        if text_action(ui, label, &tooltip).clicked() {
+            commands.push(UiCommand::RequestResolve {
+                repo_root: repo_root.to_path_buf(),
+                path: path.to_owned(),
+                side,
+                operation,
+            });
+        }
+    }
+}
+
 fn show_change_row(
     ui: &mut Ui,
     repo_root: &Path,
     repo_name: &str,
     change: &FileChange,
     staged: bool,
+    operation: Option<RepoOperation>,
     commands: &mut Vec<UiCommand>,
 ) {
     let (file_name, parent_dir) = icons::short_file_dir(&change.path);
     let status_color = theme::change_color(change.status);
+    let in_conflict = change.status == ChangeKind::Conflicted;
     let source = if staged {
         DiffSource::Staged {
             path: change.path.clone(),
@@ -1012,16 +1192,13 @@ fn show_change_row(
         });
 
         if let Some(dir) = parent_dir {
-            let dir_resp = ui.add(
-                Label::new(
-                    RichText::new(dir)
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
+            let dir_resp = ui
+                .add(
+                    Label::new(RichText::new(dir).size(11.0).color(theme::TEXT_MUTED))
+                        .truncate()
+                        .sense(Sense::click()),
                 )
-                .truncate()
-                .sense(Sense::click()),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
+                .on_hover_cursor(CursorIcon::PointingHand);
             if dir_resp.clicked() {
                 commands.push(UiCommand::OpenDiff {
                     repo_root: repo_root.to_path_buf(),
@@ -1046,7 +1223,10 @@ fn show_change_row(
                 {
                     commands.push(UiCommand::RunAction {
                         repo_root: repo_root.to_path_buf(),
-                        action: GitActionKind::UnstageFile(change.path.clone()),
+                        action: GitActionKind::UnstageFile {
+                            path: change.path.clone(),
+                            orig_path: change.orig_path.clone(),
+                        },
                     });
                 }
             } else {
@@ -1055,7 +1235,11 @@ fn show_change_row(
                     Glyph::Plus,
                     vec2(18.0, 18.0),
                     theme::STATUS_ADDED,
-                    "Stage file",
+                    if in_conflict {
+                        "Mark as resolved"
+                    } else {
+                        "Stage file"
+                    },
                 )
                 .clicked()
                 {
@@ -1064,7 +1248,9 @@ fn show_change_row(
                         action: GitActionKind::StageFile(change.path.clone()),
                     });
                 }
-                if icons::glyph_button(
+                if in_conflict {
+                    show_conflict_sides(ui, repo_root, &change.path, operation, commands);
+                } else if icons::glyph_button(
                     ui,
                     Glyph::Discard,
                     vec2(18.0, 18.0),

@@ -1,3 +1,9 @@
+mod agents;
+mod commands;
+mod dictation;
+mod tabs;
+mod worker_events;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,20 +30,20 @@ use crate::dictation_ui::{
     should_stop,
 };
 use crate::docker_service::{DockerEvent, DockerHandle};
-use crate::herdr_watch::AgentWatch;
-use crate::ui::containers::DockerView;
-use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
+use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
+use crate::herdr_watch::AgentWatch;
 use crate::theme;
-use crate::ui::diff_view;
-use crate::ui::image_view::ImageTabState;
 use crate::ui::agent_term;
-use crate::ui::term_text::paths_text;
 use crate::ui::agent_view::{self, AgentTabState};
+use crate::ui::containers::DockerView;
+use crate::ui::diff_view;
 use crate::ui::graph;
+use crate::ui::image_view::ImageTabState;
 use crate::ui::modals;
 use crate::ui::sidebar;
+use crate::ui::term_text::paths_text;
 use crate::ui::toolbar;
 use crate::ui::{
     CommitFilesState, DirListing, EditorBuffer, FileTreeState, ModalState, OpenTab, RepoUiState,
@@ -61,6 +67,7 @@ pub struct GitDeckApp {
     discovering: bool,
     generation: u64,
     next_tab_id: u64,
+    next_load_id: u64,
     tabs: Vec<OpenTab>,
     active_tab: Option<usize>,
     h_scroll: f32,
@@ -70,6 +77,9 @@ pub struct GitDeckApp {
     watcher: RepoWatcher,
     workspace_watcher: WorkspaceWatcher,
     was_focused: bool,
+    /// The user already decided about unsaved edits; let the window close.
+    quitting: bool,
+    fetching_all: bool,
     last_focus_refresh: Instant,
     layout_dirty: bool,
     herdr: HerdrHandle,
@@ -115,6 +125,7 @@ impl GitDeckApp {
             discovering: false,
             generation: 0,
             next_tab_id: 1,
+            next_load_id: 0,
             tabs: Vec::new(),
             active_tab: None,
             h_scroll: 0.0,
@@ -124,6 +135,8 @@ impl GitDeckApp {
             watcher: RepoWatcher::empty(),
             workspace_watcher: WorkspaceWatcher::empty(),
             was_focused: true,
+            quitting: false,
+            fetching_all: false,
             last_focus_refresh: Instant::now(),
             layout_dirty: false,
             herdr,
@@ -152,7 +165,7 @@ impl GitDeckApp {
     }
 
     fn request_open_workspace(&mut self, root: PathBuf) {
-        let dirty_count = self.tabs.iter().filter(|t| t.is_dirty()).count();
+        let dirty_count = self.dirty_count();
         if dirty_count > 0 {
             self.modal = Some(ModalState::ConfirmCloseWorkspace {
                 target: root,
@@ -175,6 +188,7 @@ impl GitDeckApp {
         }
 
         self.modal = None;
+        self.fetching_all = false;
         self.generation = self.generation.wrapping_add(1);
         self.workspace = Some(canonical.clone());
         self.workspace_input = canonical.display().to_string();
@@ -282,218 +296,6 @@ impl GitDeckApp {
         }
     }
 
-    /// An agent tab whose terminal left the list keeps its last screen, marked finished;
-    /// a reconnect lists it again.
-    fn note_agent_changes(&mut self, next: &[Terminal]) {
-        for tab in &mut self.tabs {
-            let Some(agent) = tab.agent.as_mut() else {
-                continue;
-            };
-            match next.iter().find(|t| t.address == agent.address) {
-                Some(t) => {
-                    agent.finished = false;
-                    t.tab_title().clone_into(&mut tab.title);
-                }
-                None => agent.finished = true,
-            }
-        }
-    }
-
-    fn agent_tab_index(&self, address: &str) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|t| t.agent.as_ref().is_some_and(|a| a.address == address))
-    }
-
-    fn open_agent_tab(&mut self, address: String) {
-        if let Some(idx) = self.agent_tab_index(&address) {
-            self.active_tab = Some(idx);
-            return;
-        }
-        let tab = self.new_agent_tab(address);
-        self.tabs.push(tab);
-        self.active_tab = Some(self.tabs.len() - 1);
-    }
-
-    /// Opens an agent that `parent` started right after the parent's tab (and its other
-    /// children's), leaving the tab the user is looking at in front.
-    fn open_child_agent_tab(&mut self, address: String, parent: &str) {
-        if self.agent_tab_index(&address).is_some() {
-            return;
-        }
-        let Some(parent_idx) = self.agent_tab_index(parent) else {
-            return;
-        };
-        let parent_of = |addr: &str| {
-            self.herdr_terminals
-                .iter()
-                .find(|t| t.address == addr)
-                .and_then(|t| t.parent.as_deref())
-        };
-        let at = self
-            .tabs
-            .iter()
-            .enumerate()
-            .skip(parent_idx + 1)
-            .take_while(|(_, t)| {
-                t.agent
-                    .as_ref()
-                    .is_some_and(|a| parent_of(&a.address) == Some(parent))
-            })
-            .last()
-            .map_or(parent_idx, |(i, _)| i)
-            + 1;
-        let tab = self.new_agent_tab(address);
-        self.tabs.insert(at, tab);
-        if let Some(active) = self.active_tab.as_mut()
-            && *active >= at
-        {
-            *active += 1;
-        }
-    }
-
-    fn new_agent_tab(&mut self, address: String) -> OpenTab {
-        let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
-        let title = terminal.map_or(address.clone(), |t| t.tab_title().to_owned());
-        let (repo_root, repo_name) = self
-            .herdr_agents
-            .iter()
-            .find(|(_, list)| list.iter().any(|t| t.address == address))
-            .and_then(|(root, _)| self.repos.iter().find(|r| &r.entry.root == root))
-            .map(|r| (r.entry.root.clone(), r.entry.name.clone()))
-            .unwrap_or_default();
-
-        let tab_id = self.next_tab_id;
-        self.next_tab_id += 1;
-        // Agent tabs reuse OpenTab; a CommitFile source keeps them out of working-tree reloads.
-        let source = DiffSource::CommitFile {
-            hash: "herdr-agent".to_owned(),
-            parent_hash: None,
-            path: address.clone(),
-            orig_path: None,
-        };
-        let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, false);
-        tab.title = title;
-        tab.subtitle = "Herdr agent".to_owned();
-        tab.loading = false;
-        tab.agent = Some(AgentTabState::new(address));
-        tab
-    }
-
-    fn paste_into_agent(&mut self, address: &str, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        let agent = self
-            .tabs
-            .iter_mut()
-            .filter_map(|t| t.agent.as_mut())
-            .find(|a| a.address == address);
-        if let Some(agent) = agent {
-            agent.term.paste(&paths_text(paths));
-        }
-    }
-
-    fn tick_agent_tab(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        let Some(agent) = tab.agent.as_mut() else {
-            return;
-        };
-        let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == agent.address)
-        else {
-            return;
-        };
-        if focused && let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {
-            agent.seen_written = Some(turn);
-            self.herdr.request(HerdrRequest::MarkSeen {
-                address: agent.address.clone(),
-                turn,
-            });
-        }
-    }
-
-    fn poll_agent_activity(&mut self, ctx: &egui::Context, window_focused: bool) {
-        let on_view = self
-            .active_tab
-            .and_then(|i| self.tabs.get(i))
-            .and_then(|t| t.agent.as_ref())
-            .filter(|_| window_focused)
-            .map(|a| a.address.clone());
-        if self.agent_watch.poll(on_view.as_deref(), ctx) {
-            self.agent_watch.apply(&mut self.herdr_terminals);
-            self.regroup_agents();
-        }
-    }
-
-    fn regroup_agents(&mut self) {
-        // The workspace folder is a root too, so an orchestrator agent started in the
-        // parent folder (not a repo) still has a place; repos nested in it win.
-        let mut roots: Vec<PathBuf> = self.repos.iter().map(|r| r.entry.root.clone()).collect();
-        if let Some(ws) = &self.workspace
-            && !roots.contains(ws)
-        {
-            roots.push(ws.clone());
-        }
-        self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
-    }
-
-    fn drain_docker_events(&mut self) {
-        while let Some(event) = self.docker.try_recv() {
-            match event {
-                DockerEvent::Snapshot(Ok(snapshot)) => {
-                    self.docker_view.groups = snapshot.groups;
-                    self.docker_view.images = snapshot.images;
-                    self.docker_view.error = None;
-                    self.docker_view.loaded = true;
-                }
-                DockerEvent::Snapshot(Err(error)) => {
-                    self.docker_view.error = Some(error);
-                    self.docker_view.loaded = true;
-                }
-                DockerEvent::Done(label) => self.push_toast(label, None, false),
-                DockerEvent::Error(text) => self.push_toast(text, None, true),
-            }
-        }
-    }
-
-    /// Logs and shells of containers run in an hc terminal tab, like any console.
-    fn open_docker_terminal(&mut self, argv: Vec<String>) {
-        let folder = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        self.herdr.request(HerdrRequest::OpenShell { folder, argv });
-    }
-
-    fn drain_herdr_events(&mut self, ctx: &egui::Context) {
-        while let Some(event) = self.herdr.try_recv() {
-            match event {
-                HerdrEvent::Conn(state) => self.herdr_conn = state,
-                HerdrEvent::Launched { address } => self.open_agent_tab(address),
-                HerdrEvent::Terminals(mut terminals) => {
-                    self.note_agent_changes(&terminals);
-                    self.agent_watch.sync(&terminals, ctx);
-                    self.agent_watch.apply(&mut terminals);
-                    self.herdr_terminals = terminals;
-                    self.regroup_agents();
-                    let with_tab: HashSet<String> = self
-                        .tabs
-                        .iter()
-                        .filter_map(|t| t.agent.as_ref().map(|a| a.address.clone()))
-                        .collect();
-                    let children = self
-                        .child_tabs
-                        .to_open(&self.herdr_terminals, |a| with_tab.contains(a));
-                    for (child, parent) in children {
-                        self.open_child_agent_tab(child, &parent);
-                    }
-                }
-                HerdrEvent::Done { label } => self.push_toast(label, None, false),
-                HerdrEvent::Error { text } => self.push_toast(text, None, true),
-            }
-        }
-    }
-
     fn sync_watcher(&mut self, ctx: &egui::Context) {
         let enabled_roots: Vec<PathBuf> = self
             .repos
@@ -503,228 +305,6 @@ impl GitDeckApp {
             .collect();
         self.watcher
             .set_repos(enabled_roots, self.worker.event_sender(), ctx.clone());
-    }
-
-    fn active_agent_address(&self) -> Option<&str> {
-        self.active_tab
-            .and_then(|i| self.tabs.get(i))
-            .and_then(|t| t.agent.as_ref())
-            .map(|a| a.address.as_str())
-    }
-
-    fn agent_tab_mut(&mut self, address: &str) -> Option<&mut AgentTabState> {
-        self.tabs
-            .iter_mut()
-            .filter_map(|t| t.agent.as_mut())
-            .find(|a| a.address == address)
-    }
-
-    fn toggle_dictation(&mut self, address: String, ctx: &egui::Context) {
-        if let Some(session) = &self.dictation_session {
-            let busy_elsewhere =
-                session.phase == DictationPhase::Flushing && session.target != address;
-            self.stop_dictation();
-            if busy_elsewhere {
-                self.push_toast(
-                    "Still transcribing the last dictation; try again in a moment".to_owned(),
-                    None,
-                    false,
-                );
-            }
-        }
-        if !can_start(self.dictation_session.as_ref()) {
-            return;
-        }
-        if !self
-            .agent_tab_mut(&address)
-            .is_some_and(|a| a.term.is_live())
-        {
-            self.push_toast("This agent is not connected yet".to_owned(), None, true);
-            return;
-        }
-        let Some(root) = models_root() else {
-            self.push_toast(
-                "No data folder to keep the voice model in".to_owned(),
-                None,
-                true,
-            );
-            return;
-        };
-        match installed_dir(&PARAKEET_V3, &root) {
-            Some(model_dir) => self.start_dictation(address, model_dir, ctx),
-            None => {
-                self.modal = Some(ModalState::DictationModel {
-                    address,
-                    progress: None,
-                });
-            }
-        }
-    }
-
-    fn start_dictation(&mut self, address: String, model_dir: PathBuf, ctx: &egui::Context) {
-        let service = self.dictation.get_or_insert_with(|| {
-            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gitdeck"));
-            let mut service = DictationService::new(exe, model_dir);
-            service.set_repaint(ctx.clone());
-            service
-        });
-        match service.start() {
-            Ok(()) => {
-                self.dictation_session = Some(DictationSession {
-                    target: address,
-                    phase: DictationPhase::Loading,
-                    pasted_any: false,
-                });
-            }
-            Err(e) => self.push_toast(e, None, true),
-        }
-    }
-
-    /// The phrase being spoken still arrives, in the same tab.
-    fn stop_dictation(&mut self) {
-        let Some(session) = self.dictation_session.as_mut() else {
-            return;
-        };
-        if session.phase != DictationPhase::Flushing {
-            session.phase = DictationPhase::Flushing;
-            if let Some(service) = self.dictation.as_mut() {
-                service.stop();
-            }
-        }
-    }
-
-    fn paste_dictated(&mut self, text: &str) {
-        let Some(session) = &self.dictation_session else {
-            return;
-        };
-        let target = route_text(session).to_owned();
-        let replacements = effective_replacements(&self.config.dictation_replacements);
-        let piece = phrase_to_paste(&apply_replacements(text, &replacements), session.pasted_any);
-        let Some(agent) = self.agent_tab_mut(&target) else {
-            self.push_toast(
-                "The dictated tab was closed; a phrase was dropped".to_owned(),
-                Some(text.to_owned()),
-                true,
-            );
-            return;
-        };
-        agent.term.paste(&piece);
-        if let Some(session) = self.dictation_session.as_mut() {
-            session.pasted_any = true;
-        }
-    }
-
-    fn tick_dictation(&mut self, ctx: &egui::Context) {
-        self.poll_dictation_download(ctx);
-        let events = self
-            .dictation
-            .as_mut()
-            .map(DictationService::poll)
-            .unwrap_or_default();
-        for event in events {
-            match event {
-                ServiceEvent::Child(ChildEvent::Ready) => {}
-                ServiceEvent::Child(ChildEvent::Listening) => {
-                    if let Some(s) = self.dictation_session.as_mut()
-                        && s.phase == DictationPhase::Loading
-                    {
-                        s.phase = DictationPhase::Listening;
-                    }
-                }
-                ServiceEvent::Child(ChildEvent::Text(text)) => self.paste_dictated(&text),
-                ServiceEvent::Child(ChildEvent::Idle) => {
-                    if self
-                        .dictation_session
-                        .as_ref()
-                        .is_some_and(|s| s.phase == DictationPhase::Flushing)
-                    {
-                        self.dictation_session = None;
-                    }
-                }
-                ServiceEvent::Child(ChildEvent::Error(msg)) => {
-                    self.dictation_session = None;
-                    self.push_toast(format!("Dictation: {msg}"), None, true);
-                }
-                ServiceEvent::Exited => {
-                    if self.dictation_session.take().is_some() {
-                        self.push_toast("Dictation stopped unexpectedly".to_owned(), None, true);
-                    }
-                }
-            }
-        }
-
-        if let Some(session) = &self.dictation_session
-            && session.phase != DictationPhase::Flushing
-        {
-            let target = session.target.clone();
-            let live = self
-                .agent_tab_mut(&target)
-                .is_some_and(|a| a.term.is_live());
-            if !live {
-                self.push_toast("The dictated agent disconnected".to_owned(), None, true);
-                self.stop_dictation();
-            } else if should_stop(&target, self.active_agent_address()) {
-                self.stop_dictation();
-            }
-        }
-
-        let badge = self
-            .dictation_session
-            .as_ref()
-            .map(|s| (s.target.clone(), DictationBadge::of(&s.phase)));
-        for agent in self.tabs.iter_mut().filter_map(|t| t.agent.as_mut()) {
-            agent.dictation = badge
-                .as_ref()
-                .filter(|(target, _)| *target == agent.address)
-                .map(|(_, b)| *b);
-        }
-    }
-
-    fn download_dictation_model(&mut self, address: String, ctx: &egui::Context) {
-        let Some(root) = models_root() else {
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        let repaint = ctx.clone();
-        thread::spawn(move || {
-            let _ = download(&PARAKEET_V3, &root, &|progress| {
-                let _ = tx.send(progress);
-                repaint.request_repaint();
-            });
-        });
-        self.dictation_download = Some(rx);
-        self.modal = Some(ModalState::DictationModel {
-            address,
-            progress: Some(DownloadProgress::Bytes {
-                done: 0,
-                total: PARAKEET_V3.archive_bytes,
-            }),
-        });
-    }
-
-    fn poll_dictation_download(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.dictation_download else {
-            return;
-        };
-        let updates: Vec<DownloadProgress> = rx.try_iter().collect();
-        for update in updates {
-            match update {
-                DownloadProgress::Done(dir) => {
-                    self.dictation_download = None;
-                    if let Some(ModalState::DictationModel { address, .. }) = self.modal.take() {
-                        self.start_dictation(address, dir, ctx);
-                    }
-                }
-                other => {
-                    if matches!(other, DownloadProgress::Failed(_)) {
-                        self.dictation_download = None;
-                    }
-                    if let Some(ModalState::DictationModel { progress, .. }) = self.modal.as_mut() {
-                        *progress = Some(other);
-                    }
-                }
-            }
-        }
     }
 
     fn push_toast(&mut self, text: String, details: Option<String>, is_error: bool) {
@@ -792,33 +372,6 @@ impl GitDeckApp {
             limit: repo.graph.limit,
             all_branches: repo.graph.all_branches,
         });
-    }
-
-    fn refresh_open_working_tabs(&mut self, only_repo: Option<&Path>) {
-        for tab in &mut self.tabs {
-            if let Some(filter) = only_repo
-                && tab.repo_root != filter
-            {
-                continue;
-            }
-            if matches!(
-                tab.source,
-                DiffSource::Unstaged { .. }
-                    | DiffSource::Staged { .. }
-                    | DiffSource::Untracked { .. }
-                    | DiffSource::WorkingFile { .. }
-                    | DiffSource::LooseFile { .. }
-            ) && !tab.is_dirty()
-            {
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: self.generation,
-                    tab_id: tab.id,
-                    repo_root: tab.repo_root.clone(),
-                    source: tab.source.clone(),
-                    force_large: false,
-                });
-            }
-        }
     }
 
     fn tree_state_mut(&mut self, tree: &TreeRoot) -> Option<&mut FileTreeState> {
@@ -946,890 +499,6 @@ impl GitDeckApp {
         }
     }
 
-    fn drain_worker_events(&mut self, ctx: &egui::Context) {
-        let mut need_watcher_sync = false;
-        let mut follow_up_logs: Vec<PathBuf> = Vec::new();
-
-        while let Some(evt) = self.worker.try_recv() {
-            match evt {
-                WorkerEvent::ReposDiscovered {
-                    generation,
-                    root,
-                    repos,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    self.discovering = false;
-                    self.workspace_watcher.start(
-                        root.clone(),
-                        generation,
-                        repos.clone(),
-                        self.worker.event_sender(),
-                        ctx.clone(),
-                    );
-                    self.apply_discovered_repos(&root, repos);
-                    self.refresh_workspace_tree();
-                    need_watcher_sync = true;
-                }
-                WorkerEvent::RepoStatusLoaded {
-                    generation,
-                    status_seq,
-                    repo_root,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if status_seq < repo.status_seq {
-                            continue;
-                        }
-                        repo.entry.loading = false;
-                        match result {
-                            Ok(st) => {
-                                repo.entry.status = st;
-                                repo.entry.error = None;
-                            }
-                            Err(err) => {
-                                repo.entry.error = Some(err);
-                            }
-                        }
-                    }
-                }
-                WorkerEvent::LogLoaded {
-                    generation,
-                    log_seq,
-                    repo_root,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if log_seq != repo.graph.log_seq {
-                            continue;
-                        }
-                        repo.graph.loading = false;
-                        match result {
-                            Ok(commits) => {
-                                repo.graph.has_more = commits.len() >= repo.graph.limit;
-                                repo.graph.commits = commits;
-                                repo.graph.error = None;
-                                prune_commit_files_cache(repo);
-                            }
-                            Err(err) => {
-                                repo.graph.error = Some(err);
-                            }
-                        }
-                        if repo.graph.pending_log_refresh {
-                            repo.graph.pending_log_refresh = false;
-                            follow_up_logs.push(repo_root);
-                        }
-                    }
-                }
-                WorkerEvent::CommitFilesLoaded {
-                    generation,
-                    repo_root,
-                    hash,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        let state = match result {
-                            Ok(files) => CommitFilesState::Loaded(files),
-                            Err(err) => CommitFilesState::Error(err),
-                        };
-                        repo.graph.commit_files.insert(hash, state);
-                    }
-                }
-                WorkerEvent::DiffLoaded {
-                    generation,
-                    tab_id,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.loading = false;
-                        match result {
-                            Ok(payload) => {
-                                tab.title = payload.doc.title.clone();
-                                tab.subtitle = payload.doc.subtitle.clone();
-                                tab.error = None;
-                                tab.current_hunk = 0;
-                                tab.left_highlighted = payload.left_highlighted;
-                                tab.right_highlighted = payload.right_highlighted;
-
-                                if let Some(seed) = payload.editor_seed {
-                                    let should_init_editor =
-                                        tab.editor.as_ref().is_none_or(|e| !e.dirty);
-                                    if should_init_editor {
-                                        tab.editor = Some(EditorBuffer::from_text(seed));
-                                    }
-                                } else if !tab.is_dirty() {
-                                    tab.editor = None;
-                                    if tab.mode == TabMode::Edit {
-                                        tab.mode = TabMode::Diff;
-                                    }
-                                }
-
-                                tab.image = payload.image.map(|preview| ImageTabState::from(*preview));
-                                tab.preview_text = payload.preview_text;
-                                if tab.mode == TabMode::Preview && tab.markdown_source().is_none() {
-                                    tab.mode = TabMode::Diff;
-                                }
-                                tab.doc = Some(payload.doc);
-                                if tab.search_open && !tab.search_query.is_empty() {
-                                    diff_view::recompute_search_matches(
-                                        tab,
-                                        self.config.split_diff,
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                tab.error = Some(err);
-                            }
-                        }
-                    }
-                }
-                WorkerEvent::BranchesLoaded {
-                    generation,
-                    repo_root,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.branches_loading = false;
-                        match result {
-                            Ok(list) => repo.branches = list,
-                            Err(err) => {
-                                let repo_name = repo.entry.name.clone();
-                                self.push_toast(
-                                    format!("Failed to list branches in {repo_name}"),
-                                    Some(err),
-                                    true,
-                                );
-                            }
-                        }
-                    }
-                }
-                WorkerEvent::ActionFinished {
-                    generation,
-                    status_seq,
-                    repo_root,
-                    label,
-                    result,
-                    status_after,
-                    refresh_log,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if status_seq >= repo.status_seq {
-                            repo.action_busy = false;
-                            if let Some(st_res) = status_after {
-                                match st_res {
-                                    Ok(st) => {
-                                        repo.entry.status = st;
-                                        repo.entry.error = None;
-                                    }
-                                    Err(e) => repo.entry.error = Some(e),
-                                }
-                            }
-                        }
-                        if label == "Commit" && result.is_ok() {
-                            repo.commit_message.clear();
-                        }
-                    }
-
-                    match result {
-                        Ok(out) => {
-                            let msg = if out.trim().is_empty() {
-                                format!("{label}: done")
-                            } else {
-                                let first_line = out.lines().next().unwrap_or("done");
-                                format!("{label}: {first_line}")
-                            };
-                            self.push_toast(msg, None, false);
-                        }
-                        Err(err) => {
-                            let first_line = err.lines().next().unwrap_or(&err);
-                            self.push_toast(
-                                format!("{label} failed: {first_line}"),
-                                Some(err),
-                                true,
-                            );
-                        }
-                    }
-
-                    self.refresh_open_working_tabs(Some(&repo_root));
-                    if refresh_log {
-                        self.request_log(&repo_root, false);
-                    }
-                }
-                WorkerEvent::FolderPicked(Some(path)) => {
-                    self.request_open_workspace(path);
-                }
-                WorkerEvent::FolderPicked(None) => {}
-                WorkerEvent::ImagesPicked { address, paths } => {
-                    self.paste_into_agent(&address, &paths);
-                }
-                WorkerEvent::OpenFileFinished(Ok(())) => {}
-                WorkerEvent::OpenFileFinished(Err(err)) => {
-                    self.push_toast("Could not open file".to_owned(), Some(err), true);
-                }
-                WorkerEvent::RepoFsChanged(repo_root) => {
-                    let is_enabled = self
-                        .repos
-                        .iter()
-                        .any(|r| r.entry.root == repo_root && r.entry.enabled);
-                    if is_enabled {
-                        self.refresh_repo_status(&repo_root);
-                        if self.active_repo_root.as_deref() == Some(repo_root.as_path()) {
-                            self.request_log(&repo_root, false);
-                        }
-                        self.refresh_open_working_tabs(Some(&repo_root));
-                        self.refresh_file_tree(&TreeRoot::Repo(repo_root));
-                        self.refresh_workspace_tree();
-                    }
-                }
-                WorkerEvent::DirListed {
-                    generation,
-                    tree,
-                    dir,
-                    result,
-                } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    if let Some(state) = self.tree_state_mut(&tree) {
-                        match result {
-                            Ok(entries) => {
-                                state.dirs.insert(dir, DirListing::Loaded(entries));
-                            }
-                            // A subdirectory that stopped being listable (deleted,
-                            // renamed) collapses instead of leaving a stuck error row.
-                            Err(_) if !dir.is_empty() => {
-                                state.expanded.remove(&dir);
-                                state.dirs.remove(&dir);
-                            }
-                            Err(err) => {
-                                state.dirs.insert(dir, DirListing::Error(err));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for repo_root in follow_up_logs {
-            self.request_log(&repo_root, false);
-        }
-
-        if need_watcher_sync {
-            self.sync_watcher(ctx);
-        }
-    }
-
-    fn process_commands(&mut self, commands: Vec<UiCommand>, ctx: &egui::Context) {
-        let mut need_watcher_sync = false;
-
-        for cmd in commands {
-            match cmd {
-                UiCommand::OpenNewAgentModal(folder) => {
-                    self.modal = Some(ModalState::NewAgent {
-                        global_prompt: self.config.agent_prompt_global().to_owned(),
-                        project_prompt: self.config.agent_prompt_project(&folder).to_owned(),
-                        folder: folder.display().to_string(),
-                        project: folder,
-                        program: "claude".to_owned(),
-                        task: String::new(),
-                    });
-                }
-                UiCommand::SaveAgentPrompts {
-                    project,
-                    global,
-                    project_text,
-                } => {
-                    self.config.set_agent_prompts(&project, &global, &project_text);
-                    self.config.save();
-                }
-                UiCommand::LaunchAgent {
-                    project,
-                    folder,
-                    argv,
-                    task,
-                } => {
-                    let prompt = self.config.agent_prompt_for(&project);
-                    let argv = gitdeck::herdr::herdr_app::with_briefing(&argv, &prompt);
-                    // Herdr names a new space after it: the repo's name, else the folder's.
-                    let repo_name = self
-                        .repos
-                        .iter()
-                        .find(|r| r.entry.root == folder)
-                        .map(|r| r.entry.name.clone())
-                        .or_else(|| folder.file_name().map(|n| n.to_string_lossy().into_owned()))
-                        .unwrap_or_default();
-                    self.herdr.request(HerdrRequest::LaunchAgent {
-                        repo_name,
-                        folder,
-                        argv,
-                        task,
-                    });
-                }
-                UiCommand::OpenAgent { address } => self.open_agent_tab(address),
-                UiCommand::ToggleHistory => {
-                    self.config.history_visible = !self.config.history_visible;
-                    self.config.save();
-                }
-                UiCommand::AttachImages(address) => {
-                    self.worker.send(WorkerRequest::PickImages { address });
-                }
-                UiCommand::ToggleDictation(address) => self.toggle_dictation(address, ctx),
-                UiCommand::DownloadDictationModel(address) => {
-                    self.download_dictation_model(address, ctx);
-                }
-                UiCommand::AgentInterrupt(address) => {
-                    self.herdr.request(HerdrRequest::Interrupt { address });
-                }
-                UiCommand::ShowContainers(show) => {
-                    self.config.containers_view = show;
-                    self.config.save();
-                    self.docker.set_shown(show);
-                }
-                UiCommand::Docker(action, target) => self.docker.run(action, target),
-                UiCommand::ConfirmDocker(action, target) => {
-                    self.modal = Some(ModalState::ConfirmDocker { action, target });
-                }
-                UiCommand::DockerLogs(target) => {
-                    self.open_docker_terminal(gitdeck::docker::logs_argv(&target));
-                }
-                UiCommand::DockerShell(name) => {
-                    self.open_docker_terminal(gitdeck::docker::shell_argv(&name));
-                }
-                UiCommand::NewTerminal(folder) => {
-                    let argv = Vec::new();
-                    self.herdr.request(HerdrRequest::OpenShell { folder, argv });
-                }
-                UiCommand::RenameTerminal(address) => {
-                    let name = self
-                        .herdr_terminals
-                        .iter()
-                        .find(|t| t.address == address)
-                        .and_then(|t| t.custom_title())
-                        .unwrap_or_default()
-                        .to_owned();
-                    self.modal = Some(ModalState::RenameTerminal { address, name });
-                }
-                UiCommand::ConfirmKill(address) => {
-                    let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
-                    if terminal.is_some_and(Terminal::is_agent) {
-                        let name = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
-                        self.modal = Some(ModalState::ConfirmKill { address, name });
-                    } else {
-                        self.herdr.request(HerdrRequest::Kill { address });
-                    }
-                }
-                UiCommand::SetTerminalTitle { address, title } => {
-                    self.herdr.request(HerdrRequest::Rename { address, title });
-                }
-                UiCommand::KillTerminal(address) => {
-                    self.herdr.request(HerdrRequest::Kill { address });
-                }
-                UiCommand::AgentFocusInHerdr(address) => {
-                    self.herdr.request(HerdrRequest::FocusInHerdr { address });
-                }
-                UiCommand::PickFolder => {
-                    self.worker.send(WorkerRequest::PickFolder {
-                        initial_dir: self.workspace.clone(),
-                    });
-                }
-                UiCommand::OpenWorkspace(path) => {
-                    self.request_open_workspace(path);
-                }
-                UiCommand::ForceOpenWorkspace(path) => {
-                    self.force_open_workspace(path);
-                }
-                UiCommand::SaveAllAndOpenWorkspace(path) => {
-                    let dirty_indices: Vec<usize> = self
-                        .tabs
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, t)| t.is_dirty().then_some(i))
-                        .collect();
-                    let mut all_ok = true;
-                    for i in dirty_indices {
-                        if !self.save_tab(i) {
-                            all_ok = false;
-                            break;
-                        }
-                    }
-                    if all_ok {
-                        self.force_open_workspace(path);
-                    }
-                }
-                UiCommand::RefreshAll => {
-                    self.refresh_all_enabled();
-                }
-                UiCommand::RefreshRepo(repo_root) => {
-                    self.refresh_repo_status(&repo_root);
-                    if self.active_repo_root.as_deref() == Some(repo_root.as_path()) {
-                        self.request_log(&repo_root, false);
-                    }
-                    self.refresh_open_working_tabs(Some(&repo_root));
-                    self.refresh_file_tree(&TreeRoot::Repo(repo_root));
-                }
-                UiCommand::SetRepoEnabled { repo_root, enabled } => {
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.entry.enabled = enabled;
-                        if let Some(ws) = &self.workspace {
-                            self.config
-                                .set_repo_enabled(ws, &repo.entry.rel_path, enabled);
-                            self.config.save();
-                        }
-                    }
-                    if enabled {
-                        self.refresh_repo_status(&repo_root);
-                        if self.active_repo_root.is_none() {
-                            self.active_repo_root = Some(repo_root.clone());
-                            self.request_log(&repo_root, false);
-                        }
-                    }
-                    need_watcher_sync = true;
-                }
-                UiCommand::SelectActiveRepo(repo_root) => {
-                    self.active_repo_root = Some(repo_root.clone());
-                    let should_load = self
-                        .repos
-                        .iter()
-                        .find(|r| r.entry.root == repo_root)
-                        .is_some_and(|r| r.graph.commits.is_empty() && !r.graph.loading);
-                    if should_load {
-                        self.request_log(&repo_root, false);
-                    }
-                }
-                UiCommand::LoadLog { repo_root, append } => {
-                    self.request_log(&repo_root, append);
-                }
-                UiCommand::ToggleAllBranches {
-                    repo_root,
-                    all_branches,
-                } => {
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.graph.all_branches = all_branches;
-                        repo.graph.limit = 200;
-                    }
-                    self.request_log(&repo_root, false);
-                }
-                UiCommand::ToggleCommitExpand { repo_root, hash } => {
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        if repo.graph.expanded_commit.as_deref() == Some(hash.as_str()) {
-                            repo.graph.expanded_commit = None;
-                        } else {
-                            repo.graph.expanded_commit = Some(hash.clone());
-                            if !repo.graph.commit_files.contains_key(&hash) {
-                                repo.graph
-                                    .commit_files
-                                    .insert(hash.clone(), CommitFilesState::Loading);
-                                self.worker.send(WorkerRequest::LoadCommitFiles {
-                                    generation: self.generation,
-                                    repo_root,
-                                    hash,
-                                });
-                            }
-                        }
-                    }
-                }
-                UiCommand::OpenDiff {
-                    repo_root,
-                    repo_name,
-                    source,
-                    force_large,
-                    start_in_edit,
-                } => {
-                    self.open_or_focus_tab(
-                        repo_root,
-                        repo_name,
-                        source,
-                        force_large,
-                        start_in_edit,
-                    );
-                }
-                UiCommand::RunAction { repo_root, action } => {
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.action_busy = true;
-                        repo.status_seq = repo.status_seq.wrapping_add(1);
-                        self.worker.send(WorkerRequest::RunAction {
-                            generation: self.generation,
-                            status_seq: repo.status_seq,
-                            repo_root,
-                            action,
-                        });
-                    }
-                }
-                UiCommand::RequestDiscard { repo_root, change } => {
-                    let (is_dir, is_symlink) = if change.status == ChangeKind::Untracked {
-                        match resolve_repo_path(&repo_root, &change.path, true)
-                            .and_then(|p| fs::symlink_metadata(&p).map_err(|e| e.to_string()))
-                        {
-                            Ok(meta) => {
-                                let sym = meta.file_type().is_symlink();
-                                (!sym && meta.is_dir(), sym)
-                            }
-                            Err(_) => (false, false),
-                        }
-                    } else {
-                        (false, false)
-                    };
-                    self.modal = Some(ModalState::ConfirmDiscard {
-                        repo_root,
-                        change,
-                        is_dir,
-                        is_symlink,
-                    });
-                }
-                UiCommand::OpenBranchDropdown(repo_root) => {
-                    if let Some(repo) = self.repos.iter_mut().find(|r| r.entry.root == repo_root) {
-                        repo.branches_loading = true;
-                    }
-                    self.worker.send(WorkerRequest::ListBranches {
-                        generation: self.generation,
-                        repo_root,
-                    });
-                }
-                UiCommand::OpenCreateBranchModal(repo_root) => {
-                    self.modal = Some(ModalState::CreateBranch {
-                        repo_root,
-                        name: String::new(),
-                        base: String::new(),
-                    });
-                }
-                UiCommand::SelectTab(idx) => {
-                    if idx < self.tabs.len() {
-                        self.active_tab = Some(idx);
-                    }
-                }
-                UiCommand::CloseTab(idx) => {
-                    if let Some(tab) = self.tabs.get(idx) {
-                        if tab.is_dirty() {
-                            self.modal = Some(ModalState::ConfirmCloseTab {
-                                tab_idx: idx,
-                                title: tab.title.clone(),
-                            });
-                        } else {
-                            self.force_close_tab(idx);
-                        }
-                    }
-                }
-                UiCommand::CloseTabs(scope) => {
-                    self.close_tabs(scope);
-                }
-                UiCommand::ForceCloseTab(idx) => {
-                    self.force_close_tab(idx);
-                }
-                UiCommand::ForceCloseTabIds(ids) => {
-                    self.force_close_tab_ids(&ids);
-                }
-                UiCommand::SaveAndCloseTabIds(ids) => {
-                    // A tab that fails to save stays open; save_tab already showed why.
-                    let saved: Vec<u64> = ids
-                        .into_iter()
-                        .filter(|id| {
-                            self.tabs
-                                .iter()
-                                .position(|t| t.id == *id)
-                                .is_some_and(|idx| self.save_tab(idx))
-                        })
-                        .collect();
-                    self.force_close_tab_ids(&saved);
-                }
-                UiCommand::SaveTab(idx) => {
-                    self.save_tab(idx);
-                }
-                UiCommand::SaveAndCloseTab(idx) => {
-                    if self.save_tab(idx) {
-                        self.force_close_tab(idx);
-                    }
-                }
-                UiCommand::RevertTab(idx) => {
-                    if let Some(tab) = self.tabs.get_mut(idx)
-                        && let Some(editor) = tab.editor.as_mut()
-                    {
-                        editor.text = editor.saved_text.clone();
-                        editor.dirty = false;
-                        editor.cache.cached_galley = None;
-                        editor.rebuild_gutter();
-                    }
-                }
-                UiCommand::SetSplitDiff(split) => {
-                    self.config.split_diff = split;
-                    self.config.save();
-                    if let Some(idx) = self.active_tab
-                        && let Some(tab) = self.tabs.get_mut(idx)
-                    {
-                        tab.current_hunk = 0;
-                        if tab.search_open {
-                            diff_view::recompute_search_matches(tab, split);
-                        }
-                    }
-                }
-                UiCommand::AdjustFontSize(delta) => {
-                    self.config.font_size = (self.config.font_size + delta).clamp(10.0, 22.0);
-                    self.config.save();
-                }
-                UiCommand::ShowErrorDetails { title, details } => {
-                    self.modal = Some(ModalState::ErrorDetails { title, details });
-                }
-                UiCommand::OpenFile {
-                    repo_root,
-                    path,
-                    target,
-                } => {
-                    self.worker.send(WorkerRequest::OpenFile {
-                        repo_root,
-                        path,
-                        target,
-                    });
-                }
-                UiCommand::OpenPath(path) => {
-                    self.worker.send(WorkerRequest::OpenPath(path));
-                }
-                UiCommand::ToggleFileTree(repo_root) => {
-                    let tree = TreeRoot::Repo(repo_root);
-                    if let Some(state) = self.tree_state_mut(&tree) {
-                        state.visible = !state.visible;
-                    }
-                    self.refresh_file_tree(&tree);
-                }
-                UiCommand::ToggleWorkspaceTree => {
-                    self.workspace_files.visible = !self.workspace_files.visible;
-                    self.refresh_workspace_tree();
-                }
-                UiCommand::ToggleTreeDir { tree, dir } => {
-                    let generation = self.generation;
-                    if let Some(state) = self.tree_state_mut(&tree)
-                        && !state.expanded.remove(&dir)
-                    {
-                        state.expanded.insert(dir.clone());
-                        state.dirs.insert(dir.clone(), DirListing::Loading);
-                        self.worker.send(WorkerRequest::ListDir {
-                            generation,
-                            tree,
-                            dir,
-                        });
-                    }
-                }
-                UiCommand::RequestNewFile { tree, dir } => {
-                    self.modal = Some(ModalState::NewFile {
-                        tree,
-                        dir,
-                        name: String::new(),
-                    });
-                }
-                UiCommand::CreateFile { tree, path } => {
-                    self.create_file(tree, path);
-                }
-                UiCommand::OpenWorkspaceFile { path } => {
-                    let start_in_edit = !gitdeck::media::is_markdown_path(&path);
-                    self.open_workspace_file(path, start_in_edit);
-                }
-            }
-        }
-
-        if need_watcher_sync {
-            self.sync_watcher(ctx);
-        }
-    }
-
-    /// Closes the tabs in `scope` that have no unsaved edits right away, then asks
-    /// about the ones that do.
-    fn close_tabs(&mut self, scope: TabScope) {
-        let mut clean: Vec<u64> = Vec::new();
-        let mut dirty: Vec<u64> = Vec::new();
-        for (idx, tab) in self.tabs.iter().enumerate() {
-            let in_scope = match scope {
-                TabScope::All => true,
-                TabScope::Others(keep) => idx != keep,
-                TabScope::ToTheRight(from) => idx > from,
-                TabScope::Saved => !tab.is_dirty(),
-            };
-            if !in_scope {
-                continue;
-            }
-            if tab.is_dirty() {
-                dirty.push(tab.id);
-            } else {
-                clean.push(tab.id);
-            }
-        }
-
-        let kept_id = match scope {
-            TabScope::Others(keep) => self.tabs.get(keep).map(|t| t.id),
-            _ => None,
-        };
-        self.force_close_tab_ids(&clean);
-        if let Some(id) = kept_id {
-            self.active_tab = self.tabs.iter().position(|t| t.id == id);
-        }
-
-        if !dirty.is_empty() {
-            self.modal = Some(ModalState::ConfirmCloseTabs { tab_ids: dirty });
-        }
-    }
-
-    fn force_close_tab_ids(&mut self, ids: &[u64]) {
-        let mut idx = self.tabs.len();
-        while idx > 0 {
-            idx -= 1;
-            if ids.contains(&self.tabs[idx].id) {
-                self.force_close_tab(idx);
-            }
-        }
-    }
-
-    fn force_close_tab(&mut self, idx: usize) {
-        if idx < self.tabs.len() {
-            self.tabs.remove(idx);
-            if self.tabs.is_empty() {
-                self.active_tab = None;
-            } else if let Some(cur) = self.active_tab {
-                if cur >= self.tabs.len() {
-                    self.active_tab = Some(self.tabs.len() - 1);
-                } else if cur > idx {
-                    self.active_tab = Some(cur - 1);
-                }
-            }
-        }
-    }
-
-    fn open_or_focus_tab(
-        &mut self,
-        repo_root: PathBuf,
-        repo_name: String,
-        source: DiffSource,
-        force_large: bool,
-        start_in_edit: bool,
-    ) {
-        let existing = self
-            .tabs
-            .iter()
-            .position(|t| t.repo_root == repo_root && same_tab_target(&t.source, &source));
-
-        if !force_large && let Some(idx) = existing {
-            self.active_tab = Some(idx);
-            let tab = &mut self.tabs[idx];
-            if start_in_edit && tab.editor.is_some() {
-                tab.mode = TabMode::Edit;
-            }
-            // A tab opened from the file tree takes the git source once the file is
-            // opened from the changes list, so it gains the stage/discard actions.
-            let adopt_source =
-                tab.source != source && !matches!(source, DiffSource::WorkingFile { .. });
-            if adopt_source {
-                tab.source = source;
-            }
-            if adopt_source || (tab.error.is_some() && !tab.loading) {
-                tab.loading = true;
-                tab.error = None;
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: self.generation,
-                    tab_id: tab.id,
-                    repo_root,
-                    source: tab.source.clone(),
-                    force_large: false,
-                });
-            }
-            return;
-        }
-
-        if let Some(idx) = existing {
-            let tab = &mut self.tabs[idx];
-            tab.loading = true;
-            self.active_tab = Some(idx);
-            self.worker.send(WorkerRequest::LoadDiff {
-                generation: self.generation,
-                tab_id: tab.id,
-                repo_root,
-                source: tab.source.clone(),
-                force_large: true,
-            });
-            return;
-        }
-
-        let tab_id = self.next_tab_id;
-        self.next_tab_id += 1;
-        let tab = OpenTab::new_loading(
-            tab_id,
-            repo_root.clone(),
-            repo_name,
-            source.clone(),
-            start_in_edit,
-        );
-        self.tabs.push(tab);
-        self.active_tab = Some(self.tabs.len() - 1);
-
-        self.worker.send(WorkerRequest::LoadDiff {
-            generation: self.generation,
-            tab_id,
-            repo_root,
-            source,
-            force_large,
-        });
-    }
-
-    fn save_tab(&mut self, idx: usize) -> bool {
-        let Some(tab) = self.tabs.get_mut(idx) else {
-            return false;
-        };
-        let Some(editor) = tab.editor.as_mut() else {
-            return false;
-        };
-        let title = tab.title.clone();
-        let full_path = match resolve_repo_path(&tab.repo_root, tab.source.file_path(), false) {
-            Ok(p) => p,
-            Err(err) => {
-                self.push_toast(format!("Refused save for {title}"), Some(err), true);
-                return false;
-            }
-        };
-
-        match fs::write(&full_path, &editor.text) {
-            Ok(()) => {
-                editor.saved_text = editor.text.clone();
-                editor.dirty = false;
-                let repo_root = tab.repo_root.clone();
-                let source = tab.source.clone();
-                let tab_id = tab.id;
-                let gen_id = self.generation;
-                self.push_toast(format!("Saved {title}"), None, false);
-                self.refresh_repo_status(&repo_root);
-                self.worker.send(WorkerRequest::LoadDiff {
-                    generation: gen_id,
-                    tab_id,
-                    repo_root,
-                    source,
-                    force_large: false,
-                });
-                true
-            }
-            Err(err) => {
-                self.push_toast(
-                    format!("Failed to save {title}"),
-                    Some(err.to_string()),
-                    true,
-                );
-                false
-            }
-        }
-    }
-
     fn handle_shortcuts(&mut self, ctx: &egui::Context, commands: &mut Vec<UiCommand>) {
         // A focused agent terminal gets ctrl+w, ctrl+r and the rest as keys of its own.
         let terminal_focused = agent_term::take_terminal_focus(ctx);
@@ -1837,9 +506,8 @@ impl GitDeckApp {
             return;
         }
 
-        let ctrl_h = ctx.input(|i| {
-            i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H)
-        });
+        let ctrl_h = ctx
+            .input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H));
         if ctrl_h {
             commands.push(UiCommand::ToggleHistory);
         }
@@ -1861,7 +529,10 @@ impl GitDeckApp {
             commands.push(UiCommand::ToggleDictation(address.to_owned()));
         }
         if new_terminal
-            && let Some(folder) = self.active_repo_root.clone().or_else(|| self.workspace.clone())
+            && let Some(folder) = self
+                .active_repo_root
+                .clone()
+                .or_else(|| self.workspace.clone())
         {
             commands.push(UiCommand::NewTerminal(folder));
         }
@@ -1883,9 +554,7 @@ impl GitDeckApp {
         if ctrl_r {
             commands.push(UiCommand::RefreshAll);
         }
-        if ctrl_w
-            && let Some(idx) = self.active_tab
-        {
+        if ctrl_w && let Some(idx) = self.active_tab {
             commands.push(UiCommand::CloseTab(idx));
         }
         if ctrl_shift_w && !self.tabs.is_empty() {
@@ -1908,37 +577,6 @@ impl GitDeckApp {
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             tab.step_hunk(self.config.split_diff, alt_down);
-        }
-    }
-
-    fn herdr_status_text(&self) -> (String, Color32) {
-        match &self.herdr_conn {
-            ConnState::Connected { .. } => {
-                let agents: Vec<AgentState> = self
-                    .herdr_terminals
-                    .iter()
-                    .filter(|t| t.is_agent())
-                    .map(Terminal::agent_state)
-                    .collect();
-                let count = |state: AgentState| agents.iter().filter(|s| **s == state).count();
-                let needs_you = count(AgentState::NeedsYou);
-                let mut text = format!("Herdr ● {} agents", agents.len());
-                for (n, label) in [
-                    (needs_you, "need you"),
-                    (count(AgentState::Working), "working"),
-                    (count(AgentState::Done), "done"),
-                ] {
-                    if n > 0 {
-                        text.push_str(&format!(" · {n} {label}"));
-                    }
-                }
-                let color = if needs_you > 0 { theme::STATUS_ERROR } else { theme::STATUS_SUCCESS };
-                (text, color)
-            }
-            ConnState::Connecting => ("Herdr ○ connecting".to_owned(), theme::TEXT_MUTED),
-            ConnState::Disconnected => ("Herdr ○ offline".to_owned(), theme::TEXT_MUTED),
-            ConnState::Incompatible => ("Herdr ● incompatible version".to_owned(), theme::STATUS_MODIFIED),
-            ConnState::Denied => ("Herdr ● access denied".to_owned(), theme::STATUS_MODIFIED),
         }
     }
 
@@ -2126,12 +764,7 @@ fn prune_commit_files_cache(repo: &mut RepoUiState) {
     if repo.graph.commit_files.is_empty() {
         return;
     }
-    let valid: HashSet<&str> = repo
-        .graph
-        .commits
-        .iter()
-        .map(|c| c.hash.as_str())
-        .collect();
+    let valid: HashSet<&str> = repo.graph.commits.iter().map(|c| c.hash.as_str()).collect();
     repo.graph
         .commit_files
         .retain(|hash, _| valid.contains(hash.as_str()));
@@ -2144,6 +777,11 @@ fn prune_commit_files_cache(repo: &mut RepoUiState) {
 }
 
 impl eframe::App for GitDeckApp {
+    /// Also runs while the window is minimized, unlike `ui`.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.guard_window_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
@@ -2164,6 +802,9 @@ impl eframe::App for GitDeckApp {
         self.poll_agent_activity(&ctx, focused);
         self.tick_agent_tab(&ctx);
         self.tick_dictation(&ctx);
+        if let Some(notice) = self.config.notice.take() {
+            self.push_toast(notice.clone(), Some(notice), true);
+        }
 
         let mut commands = Vec::new();
         self.handle_shortcuts(&ctx, &mut commands);
@@ -2181,6 +822,7 @@ impl eframe::App for GitDeckApp {
             &mut self.branch_filter,
             self.config.font_size,
             self.discovering,
+            self.fetching_all,
             &mut commands,
         );
 
@@ -2235,6 +877,7 @@ impl eframe::App for GitDeckApp {
         }
 
         self.process_commands(commands, &ctx);
+        self.load_active_tab();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

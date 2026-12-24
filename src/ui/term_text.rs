@@ -94,8 +94,8 @@ const MAX_PATH_SPACES: usize = 8;
 pub fn path_candidates_at(line: &[char], col: usize) -> Vec<String> {
     let mut found = Vec::new();
     for start in 0..=col.min(line.len().saturating_sub(1)) {
-        let starts_path = line[start] == '/'
-            || (line[start] == '~' && line.get(start + 1) == Some(&'/'));
+        let starts_path =
+            line[start] == '/' || (line[start] == '~' && line.get(start + 1) == Some(&'/'));
         let after_break = start == 0 || opens_path(line[start - 1]);
         if !(starts_path && after_break) {
             continue;
@@ -258,7 +258,11 @@ mod tests {
     fn path_under_the_column_without_trailing_punctuation_or_line_number() {
         let line = "saved to /tmp/shot.png. See ~/src/a.rs:12:5 too";
         assert_eq!(paths(line, 10), ["/tmp/shot.png"]);
-        assert_eq!(paths(line, 22), Vec::<String>::new(), "the period is not part of it");
+        assert_eq!(
+            paths(line, 22),
+            Vec::<String>::new(),
+            "the period is not part of it"
+        );
         assert_eq!(paths(line, 30), ["~/src/a.rs"]);
         assert_eq!(paths(line, 3), Vec::<String>::new());
     }

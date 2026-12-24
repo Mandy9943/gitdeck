@@ -103,7 +103,10 @@ mod tests {
         let cwd = std::env::temp_dir();
         assert_eq!(
             parse(args(&[]), &cwd),
-            Ok(Action::Open { path: None, wait: false })
+            Ok(Action::Open {
+                path: None,
+                wait: false
+            })
         );
     }
 
@@ -113,7 +116,10 @@ mod tests {
         let expected = cwd.canonicalize().unwrap();
         assert_eq!(
             parse(args(&[".", "--wait"]), &cwd),
-            Ok(Action::Open { path: Some(expected), wait: true })
+            Ok(Action::Open {
+                path: Some(expected),
+                wait: true
+            })
         );
     }
 
@@ -144,6 +150,12 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let result = parse(args(&["--", "-odd"]), &cwd);
         std::fs::remove_dir_all(&cwd).unwrap();
-        assert!(matches!(result, Ok(Action::Open { path: Some(_), wait: false })));
+        assert!(matches!(
+            result,
+            Ok(Action::Open {
+                path: Some(_),
+                wait: false
+            })
+        ));
     }
 }

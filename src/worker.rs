@@ -11,30 +11,56 @@ use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::desktop;
+use crate::git::hunk::{HunkAction, HunkRef, apply_hunk};
 use crate::git::{
-    BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoStatus, actions,
-    diff, discovery, log, resolve_repo_path, status, worktree,
+    BranchInfo, CommitFile, CommitNode, ConflictSide, DiffDocument, DiffSource, FileChange,
+    RepoOperation, RepoStatus, actions, diff, discovery, log, resolve_git_dir, resolve_repo_path,
+    status, worktree,
 };
 use crate::highlight;
 use gitdeck::media::{self, ImagePreview};
 
 const WORKER_THREADS: usize = 4;
+const PARALLEL_FETCHES: usize = 4;
 const MAX_DISCOVERY_DEPTH: usize = 4;
 const MAX_WATCHED_DIRS: usize = 2000;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(350);
+/// Longest a change waits while others keep arriving (an agent writing non-stop).
+const WATCH_MAX_DELAY: Duration = Duration::from_secs(2);
 const MAX_WORKSPACE_WATCHED_DIRS: usize = 1024;
 const WORKSPACE_RESCAN_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone)]
 pub enum GitActionKind {
     StageFile(String),
-    UnstageFile(String),
+    UnstageFile {
+        path: String,
+        orig_path: Option<String>,
+    },
     StageAll,
     UnstageAll,
     DiscardFile(FileChange),
-    Commit(String),
-    SwitchBranch { name: String, is_remote: bool },
-    CreateBranch { name: String, base: Option<String> },
+    Commit {
+        message: String,
+        amend: bool,
+    },
+    Hunk(HunkAction, HunkRef),
+    ResolveConflict {
+        path: String,
+        side: ConflictSide,
+    },
+    AbortOperation(RepoOperation),
+    ContinueOperation(RepoOperation),
+    StashPush,
+    StashPop,
+    SwitchBranch {
+        name: String,
+        is_remote: bool,
+    },
+    CreateBranch {
+        name: String,
+        base: Option<String>,
+    },
     Fetch,
     Pull,
     Push,
@@ -44,11 +70,17 @@ impl GitActionKind {
     pub fn label(&self) -> String {
         match self {
             Self::StageFile(p) => format!("Stage {p}"),
-            Self::UnstageFile(p) => format!("Unstage {p}"),
+            Self::UnstageFile { path, .. } => format!("Unstage {path}"),
             Self::StageAll => "Stage all".to_owned(),
             Self::UnstageAll => "Unstage all".to_owned(),
             Self::DiscardFile(f) => format!("Discard {}", f.path),
-            Self::Commit(_) => "Commit".to_owned(),
+            Self::Commit { .. } => "Commit".to_owned(),
+            Self::Hunk(_, hunk) => hunk.path.clone(),
+            Self::ResolveConflict { path, .. } => format!("Resolve {path}"),
+            Self::AbortOperation(op) => format!("Abort {}", op.command()),
+            Self::ContinueOperation(op) => format!("Continue {}", op.command()),
+            Self::StashPush => "Stash".to_owned(),
+            Self::StashPop => "Pop stash".to_owned(),
             Self::SwitchBranch { name, .. } => format!("Switch to {name}"),
             Self::CreateBranch { name, .. } => format!("Create branch {name}"),
             Self::Fetch => "Fetch".to_owned(),
@@ -57,10 +89,19 @@ impl GitActionKind {
         }
     }
 
+    /// Whether it writes the index or the working tree.
+    pub fn changes_checkout(&self) -> bool {
+        !matches!(self, Self::Fetch | Self::Push)
+    }
+
     pub fn mutates_history(&self) -> bool {
         matches!(
             self,
-            Self::Commit(_)
+            Self::Commit { .. }
+                | Self::AbortOperation(_)
+                | Self::ContinueOperation(_)
+                | Self::StashPush
+                | Self::StashPop
                 | Self::SwitchBranch { .. }
                 | Self::CreateBranch { .. }
                 | Self::Fetch
@@ -113,6 +154,7 @@ pub enum WorkerRequest {
     LoadDiff {
         generation: u64,
         tab_id: u64,
+        load_id: u64,
         repo_root: PathBuf,
         source: DiffSource,
         force_large: bool,
@@ -126,6 +168,10 @@ pub enum WorkerRequest {
         status_seq: u64,
         repo_root: PathBuf,
         action: GitActionKind,
+    },
+    FetchAll {
+        generation: u64,
+        repo_roots: Vec<PathBuf>,
     },
     PickFolder {
         initial_dir: Option<PathBuf>,
@@ -176,6 +222,7 @@ pub enum WorkerEvent {
     DiffLoaded {
         generation: u64,
         tab_id: u64,
+        load_id: u64,
         result: Result<DiffPayload, String>,
     },
     BranchesLoaded {
@@ -191,6 +238,11 @@ pub enum WorkerEvent {
         result: Result<String, String>,
         status_after: Option<Result<RepoStatus, String>>,
         refresh_log: bool,
+        changed_checkout: bool,
+    },
+    FetchAllFinished {
+        generation: u64,
+        results: Vec<(PathBuf, Result<String, String>)>,
     },
     FolderPicked(Option<PathBuf>),
     ImagesPicked {
@@ -253,18 +305,21 @@ impl WorkerHandle {
     }
 
     pub fn send(&self, req: WorkerRequest) {
-        // Dialogs wait on the user and opening can block for seconds (D-Bus
-        // activation, xdg-open), so each gets its own thread instead of a git worker.
+        // Dialogs wait on the user, opening can block for seconds (D-Bus activation,
+        // xdg-open) and git actions wait on hooks and the network, so each gets its own
+        // thread instead of a worker: statuses and diffs keep loading meanwhile.
         if matches!(
             req,
             WorkerRequest::PickFolder { .. }
                 | WorkerRequest::PickImages { .. }
                 | WorkerRequest::OpenFile { .. }
+                | WorkerRequest::RunAction { .. }
+                | WorkerRequest::FetchAll { .. }
         ) {
             let tx = self.evt_tx.clone();
             let ctx = self.ctx.clone();
             let _ = thread::Builder::new()
-                .name("gitdeck-open".to_owned())
+                .name("gitdeck-task".to_owned())
                 .spawn(move || {
                     let _ = tx.send(execute_request(req));
                     ctx.request_repaint();
@@ -337,6 +392,7 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
         WorkerRequest::LoadDiff {
             generation,
             tab_id,
+            load_id,
             repo_root,
             source,
             force_large,
@@ -369,6 +425,7 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             WorkerEvent::DiffLoaded {
                 generation,
                 tab_id,
+                load_id,
                 result,
             }
         }
@@ -393,11 +450,25 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             let refresh_log = action.mutates_history();
             let result = match &action {
                 GitActionKind::StageFile(p) => actions::stage_file(&repo_root, p),
-                GitActionKind::UnstageFile(p) => actions::unstage_file(&repo_root, p),
+                GitActionKind::UnstageFile { path, orig_path } => {
+                    actions::unstage_file(&repo_root, path, orig_path.as_deref())
+                }
                 GitActionKind::StageAll => actions::stage_all(&repo_root),
                 GitActionKind::UnstageAll => actions::unstage_all(&repo_root),
                 GitActionKind::DiscardFile(f) => actions::discard_file(&repo_root, f),
-                GitActionKind::Commit(msg) => actions::commit(&repo_root, msg),
+                GitActionKind::Commit { message, amend } => {
+                    actions::commit(&repo_root, message, *amend)
+                }
+                GitActionKind::Hunk(action, hunk) => apply_hunk(&repo_root, *action, hunk),
+                GitActionKind::ResolveConflict { path, side } => {
+                    actions::resolve_conflict(&repo_root, path, *side)
+                }
+                GitActionKind::AbortOperation(op) => actions::abort_operation(&repo_root, *op),
+                GitActionKind::ContinueOperation(op) => {
+                    actions::continue_operation(&repo_root, *op)
+                }
+                GitActionKind::StashPush => actions::stash_push(&repo_root),
+                GitActionKind::StashPop => actions::stash_pop(&repo_root),
                 GitActionKind::SwitchBranch { name, is_remote } => {
                     actions::switch_branch(&repo_root, name, *is_remote)
                 }
@@ -417,8 +488,16 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
                 result,
                 status_after,
                 refresh_log,
+                changed_checkout: action.changes_checkout(),
             }
         }
+        WorkerRequest::FetchAll {
+            generation,
+            repo_roots,
+        } => WorkerEvent::FetchAllFinished {
+            generation,
+            results: fetch_all(repo_roots),
+        },
         WorkerRequest::PickFolder { initial_dir } => {
             WorkerEvent::FolderPicked(pick_folder_dialog(initial_dir.as_deref()))
         }
@@ -446,6 +525,29 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             }
         }
     }
+}
+
+/// Fetches a few repositories at a time, so many of them do not open as many connections.
+fn fetch_all(repo_roots: Vec<PathBuf>) -> Vec<(PathBuf, Result<String, String>)> {
+    let queue = Mutex::new(repo_roots.into_iter());
+    let results = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for _ in 0..PARALLEL_FETCHES {
+            scope.spawn(|| {
+                loop {
+                    let Some(repo) = queue.lock().expect("fetch queue poisoned").next() else {
+                        break;
+                    };
+                    let result = actions::fetch(&repo);
+                    results
+                        .lock()
+                        .expect("fetch results poisoned")
+                        .push((repo, result));
+                }
+            });
+        }
+    });
+    results.into_inner().expect("fetch results poisoned")
 }
 
 fn open_repo_file(repo_root: &Path, rel_path: &str, target: OpenTarget) -> Result<(), String> {
@@ -623,31 +725,6 @@ impl RepoWatcher {
     }
 }
 
-fn resolve_git_dir(repo: &Path) -> Option<PathBuf> {
-    let dot_git = repo.join(".git");
-    if dot_git.is_dir() {
-        return Some(dot_git);
-    }
-    if dot_git.is_file()
-        && let Ok(content) = fs::read_to_string(&dot_git)
-        && let Some(raw) = content
-            .lines()
-            .next()
-            .and_then(|l| l.strip_prefix("gitdir:"))
-    {
-        let candidate = PathBuf::from(raw.trim());
-        let resolved = if candidate.is_absolute() {
-            candidate
-        } else {
-            repo.join(candidate)
-        };
-        if resolved.is_dir() {
-            return Some(resolved);
-        }
-    }
-    None
-}
-
 fn register_repos_round_robin(
     watcher: &mut RecommendedWatcher,
     repos: &[PathBuf],
@@ -774,6 +851,43 @@ fn find_owning_repo<'a>(
     None
 }
 
+/// Groups bursts of file events per repository.
+#[derive(Default)]
+struct Debounce {
+    /// First and latest event not reported yet.
+    pending: HashMap<PathBuf, (Instant, Instant)>,
+}
+
+impl Debounce {
+    fn touch(&mut self, repo: &Path, now: Instant) {
+        self.pending
+            .entry(repo.to_path_buf())
+            .and_modify(|(_, latest)| *latest = now)
+            .or_insert((now, now));
+    }
+
+    fn deadline((first, latest): (Instant, Instant)) -> Instant {
+        (latest + WATCH_DEBOUNCE).min(first + WATCH_MAX_DELAY)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.pending.values().copied().map(Self::deadline).min()
+    }
+
+    fn take_ready(&mut self, now: Instant) -> Vec<PathBuf> {
+        let ready: Vec<PathBuf> = self
+            .pending
+            .iter()
+            .filter(|(_, events)| Self::deadline(**events) <= now)
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        for repo in &ready {
+            self.pending.remove(repo);
+        }
+        ready
+    }
+}
+
 fn run_debounce_loop(
     fs_rx: mpsc::Receiver<notify::Result<notify::Event>>,
     watcher_weak: Weak<Mutex<RecommendedWatcher>>,
@@ -783,33 +897,37 @@ fn run_debounce_loop(
     evt_tx: mpsc::Sender<WorkerEvent>,
     ctx: Context,
 ) {
-    let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
+    let mut pending = Debounce::default();
 
     loop {
-        let msg = if pending.is_empty() {
-            match fs_rx.recv() {
+        let msg = match pending.next_deadline() {
+            None => match fs_rx.recv() {
                 Ok(ev) => Some(ev),
                 Err(_) => break,
-            }
-        } else {
-            let next_deadline = pending
-                .values()
-                .min()
-                .copied()
-                .unwrap_or_else(Instant::now);
-            let wait = next_deadline.saturating_duration_since(Instant::now());
-            match fs_rx.recv_timeout(wait) {
-                Ok(ev) => Some(ev),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                match fs_rx.recv_timeout(wait) {
+                    Ok(ev) => Some(ev),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
             }
         };
 
+        // A watcher error (e.g. the kernel queue overflowed) means events were lost.
+        if matches!(msg, Some(Err(_))) {
+            for repo in &repos {
+                pending.touch(repo, Instant::now());
+            }
+        }
         if let Some(Ok(event)) = msg
             && !should_ignore_fs_event(&event)
         {
-            if matches!(event.kind, EventKind::Create(CreateKind::Folder | CreateKind::Any))
-                && dir_budget > 0
+            if matches!(
+                event.kind,
+                EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            ) && dir_budget > 0
                 && let Some(watcher_arc) = watcher_weak.upgrade()
                 && let Ok(mut w) = watcher_arc.lock()
             {
@@ -827,20 +945,14 @@ fn run_debounce_loop(
 
             for path in &event.paths {
                 if let Some(repo) = find_owning_repo(path, &repos, &gitdir_map) {
-                    pending.insert(repo.clone(), Instant::now() + WATCH_DEBOUNCE);
+                    pending.touch(repo, Instant::now());
                 }
             }
         }
 
-        let now = Instant::now();
-        let ready: Vec<PathBuf> = pending
-            .iter()
-            .filter_map(|(repo, deadline)| (*deadline <= now).then_some(repo.clone()))
-            .collect();
-
+        let ready = pending.take_ready(Instant::now());
         if !ready.is_empty() {
             for repo in ready {
-                pending.remove(&repo);
                 let _ = evt_tx.send(WorkerEvent::RepoFsChanged(repo));
             }
             ctx.request_repaint();
@@ -1036,6 +1148,26 @@ fn run_workspace_rescan_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_changes_are_still_reported() {
+        let start = Instant::now();
+        let repo = PathBuf::from("/repo");
+        let mut debounce = Debounce::default();
+        debounce.touch(&repo, start);
+        assert!(debounce.take_ready(start).is_empty());
+
+        // One event every 100 ms: the quiet period never comes.
+        let step = Duration::from_millis(100);
+        let mut now = start;
+        while now < start + WATCH_MAX_DELAY {
+            assert!(debounce.take_ready(now).is_empty());
+            debounce.touch(&repo, now);
+            now += step;
+        }
+        assert_eq!(debounce.take_ready(now), vec![repo]);
+        assert_eq!(debounce.next_deadline(), None);
+    }
 
     #[test]
     fn workspace_watcher_reports_repo_created_after_start() {

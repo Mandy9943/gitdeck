@@ -4,10 +4,14 @@ use std::process::Command;
 /// they run the same build, and a version that grows with every commit.
 fn main() {
     let count = git(&["rev-list", "--count", "HEAD"]).filter(|_| !is_shallow());
-    println!("cargo:rustc-env=GITDECK_VERSION={}", version(count.as_deref()));
+    println!(
+        "cargo:rustc-env=GITDECK_VERSION={}",
+        version(count.as_deref())
+    );
 
     let hash = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
+    let dirty =
+        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
     let date = git(&["log", "-1", "--format=%cs"]).unwrap_or_default();
 
     let hash = if dirty { format!("{hash}+dirty") } else { hash };

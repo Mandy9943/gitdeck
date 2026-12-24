@@ -33,7 +33,10 @@ pub fn join_rel(dir: &str, name: &str) -> String {
 }
 
 fn reject_git_internals(rel_path: &str) -> Result<(), String> {
-    if Path::new(rel_path).components().any(|c| c.as_os_str() == ".git") {
+    if Path::new(rel_path)
+        .components()
+        .any(|c| c.as_os_str() == ".git")
+    {
         return Err(format!("'{rel_path}' is inside .git"));
     }
     Ok(())

@@ -1,19 +1,51 @@
 use std::path::Path;
 
 use super::runner::run_git_read;
-use super::{ChangeKind, FileChange, RepoStatus};
+use super::{ChangeKind, FileChange, RepoOperation, RepoStatus, resolve_git_dir};
 
 pub fn get_repo_status(repo: &Path) -> Result<RepoStatus, String> {
-    let bytes = run_git_read(repo, &["status", "--porcelain=v2", "--branch", "-uall"])?;
+    let bytes = run_git_read(
+        repo,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--show-stash",
+            "-uall",
+        ],
+    )?;
     let text = String::from_utf8_lossy(&bytes);
-    Ok(parse_porcelain_v2(&text))
+    let mut status = parse_porcelain_v2(&text);
+    status.operation = operation_in_progress(repo);
+    Ok(status)
 }
 
+fn operation_in_progress(repo: &Path) -> Option<RepoOperation> {
+    let git_dir = resolve_git_dir(repo)?;
+    let has = |name: &str| git_dir.join(name).exists();
+    // A rebase that stops on a conflict may also leave CHERRY_PICK_HEAD, so it goes first.
+    // `git am` shares rebase-apply but is not a rebase.
+    if has("rebase-merge") || (has("rebase-apply") && !has("rebase-apply/applying")) {
+        Some(RepoOperation::Rebase)
+    } else if has("MERGE_HEAD") {
+        Some(RepoOperation::Merge)
+    } else if has("CHERRY_PICK_HEAD") {
+        Some(RepoOperation::CherryPick)
+    } else if has("REVERT_HEAD") {
+        Some(RepoOperation::Revert)
+    } else {
+        None
+    }
+}
+
+/// Parses `git status --porcelain=v2 -z`: records end in NUL and paths come unquoted.
 pub fn parse_porcelain_v2(output: &str) -> RepoStatus {
     let mut status = RepoStatus::default();
     let mut head_oid: Option<String> = None;
 
-    for line in output.lines() {
+    let mut records = output.split('\0');
+    while let Some(line) = records.next() {
         if let Some(rest) = line.strip_prefix("# ") {
             if let Some(oid) = rest.strip_prefix("branch.oid ") {
                 if oid != "(initial)" {
@@ -32,6 +64,8 @@ pub fn parse_porcelain_v2(output: &str) -> RepoStatus {
                 }
             } else if let Some(upstream) = rest.strip_prefix("branch.upstream ") {
                 status.upstream = Some(upstream.to_owned());
+            } else if let Some(count) = rest.strip_prefix("stash ") {
+                status.stash_count = count.parse().unwrap_or(0);
             } else if let Some(ab) = rest.strip_prefix("branch.ab ") {
                 for part in ab.split_whitespace() {
                     if let Some(a) = part.strip_prefix('+') {
@@ -54,17 +88,14 @@ pub fn parse_porcelain_v2(output: &str) -> RepoStatus {
             let path = parts[7];
             push_xy_changes(&mut status, xy, path, None);
         } else if let Some(rest) = line.strip_prefix("2 ") {
-            // Format: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
+            // Format: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>, then <origPath> as its own record
+            let orig = records.next().map(str::to_owned);
             let parts: Vec<&str> = rest.splitn(9, ' ').collect();
             if parts.len() < 9 {
                 continue;
             }
             let xy = parts[0];
-            let (path, orig) = match parts[8].split_once('\t') {
-                Some((p, o)) => (p, Some(o.to_owned())),
-                None => (parts[8], None),
-            };
-            push_xy_changes(&mut status, xy, path, orig);
+            push_xy_changes(&mut status, xy, parts[8], orig);
         } else if let Some(rest) = line.strip_prefix("u ") {
             // Format: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
             let parts: Vec<&str> = rest.splitn(10, ' ').collect();
@@ -134,19 +165,25 @@ mod tests {
 # branch.head fix/1234-parser-cleanup
 # branch.upstream origin/fix/1234-parser-cleanup
 # branch.ab +3 -1
+# stash 2
 1 MM N... 100644 100644 100644 abc def src/modules/billing/my file.ts
 1 A. N... 000000 100644 100644 000 111 src/new.ts
 1 .D N... 100644 100644 000000 222 222 src/deleted.ts
-2 R. N... 100644 100644 100644 333 333 R100 src/renamed new.ts\tsrc/old name.ts
+2 R. N... 100644 100644 100644 333 333 R100 src/renamed new.ts
+src/old name.ts
 u UU N... 100644 100644 100644 100644 444 555 666 src/conflict.ts
-? src/untracked file.json
+? src/untracked \"file\".json
 ";
-        let st = parse_porcelain_v2(raw);
+        let st = parse_porcelain_v2(&raw.replace('\n', "\0"));
         assert_eq!(st.branch, "fix/1234-parser-cleanup");
         assert!(!st.detached);
-        assert_eq!(st.upstream.as_deref(), Some("origin/fix/1234-parser-cleanup"));
+        assert_eq!(
+            st.upstream.as_deref(),
+            Some("origin/fix/1234-parser-cleanup")
+        );
         assert_eq!(st.ahead, 3);
         assert_eq!(st.behind, 1);
+        assert_eq!(st.stash_count, 2);
 
         assert_eq!(st.staged.len(), 3);
         assert_eq!(st.staged[0].path, "src/modules/billing/my file.ts");
@@ -168,7 +205,7 @@ u UU N... 100644 100644 100644 100644 444 555 666 src/conflict.ts
         assert_eq!(st.conflicted[0].path, "src/conflict.ts");
 
         assert_eq!(st.untracked.len(), 1);
-        assert_eq!(st.untracked[0].path, "src/untracked file.json");
+        assert_eq!(st.untracked[0].path, "src/untracked \"file\".json");
         assert_eq!(st.untracked[0].status, ChangeKind::Untracked);
     }
 
@@ -178,7 +215,7 @@ u UU N... 100644 100644 100644 100644 444 555 666 src/conflict.ts
 # branch.oid 9ca95ca1234567890
 # branch.head (detached)
 ";
-        let st = parse_porcelain_v2(raw);
+        let st = parse_porcelain_v2(&raw.replace('\n', "\0"));
         assert!(st.detached);
         assert_eq!(st.branch, "HEAD@9ca95ca");
     }

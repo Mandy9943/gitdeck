@@ -1,21 +1,20 @@
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use crate::process::{RunError, run_with_timeout};
+
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Long because it also covers hooks (tests before a push) and slow transfers.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Executes a read-only git command without acquiring optional index locks
 /// and with terminal prompts disabled so background refreshes never block.
 pub fn run_git_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .arg("-c")
-        .arg("core.quotepath=false")
-        .arg("--no-optional-locks")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_MESSAGES", "C")
-        .env("LANGUAGE", "C")
-        .output()
-        .map_err(|e| format!("Failed to invoke git in {}: {e}", repo.display()))?;
+    let mut cmd = git_command(repo);
+    cmd.arg("--no-optional-locks").args(args);
+    let output = run(cmd, repo, args, None, READ_TIMEOUT)?;
 
     if output.status.success() {
         Ok(output.stdout)
@@ -23,28 +22,26 @@ pub fn run_git_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let stderr = to_string_lossy_trimmed(&output.stderr);
         let stdout = to_string_lossy_trimmed(&output.stdout);
         let msg = if !stderr.is_empty() { stderr } else { stdout };
-        Err(if msg.is_empty() {
-            format!("git {:?} exited with {}", args, output.status)
-        } else {
-            msg
-        })
+        Err(message_or_status(msg, args, &output))
     }
 }
 
 /// Executes a mutating git command and captures combined stdout + stderr
 /// so hook failures (e.g. Husky/commitlint) and remote messages are preserved.
 pub fn run_git_write(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .arg("-c")
-        .arg("core.quotepath=false")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_MESSAGES", "C")
-        .env("LANGUAGE", "C")
-        .output()
-        .map_err(|e| format!("Failed to invoke git in {}: {e}", repo.display()))?;
+    run_git_write_with(repo, args, None, WRITE_TIMEOUT)
+}
+
+pub fn run_git_write_with(
+    repo: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = git_command(repo);
+    // There is no terminal to edit in: merges and `--continue` keep git's own message.
+    cmd.env("GIT_EDITOR", "true").args(args);
+    let output = run(cmd, repo, args, input, timeout)?;
 
     let stdout = to_string_lossy_trimmed(&output.stdout);
     let stderr = to_string_lossy_trimmed(&output.stderr);
@@ -58,11 +55,44 @@ pub fn run_git_write(repo: &Path, args: &[&str]) -> Result<String, String> {
     if output.status.success() {
         Ok(combined)
     } else {
-        Err(if combined.is_empty() {
-            format!("git {:?} exited with {}", args, output.status)
-        } else {
-            combined
-        })
+        Err(message_or_status(combined, args, &output))
+    }
+}
+
+fn git_command(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .arg("-c")
+        .arg("core.quotepath=false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_MESSAGES", "C")
+        .env("LANGUAGE", "C");
+    cmd
+}
+
+fn run(
+    mut cmd: Command,
+    repo: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    run_with_timeout(&mut cmd, input, timeout).map_err(|e| match e {
+        RunError::Start(e) => format!("Failed to invoke git in {}: {e}", repo.display()),
+        RunError::TimedOut => format!(
+            "git {} did not finish in {} s and was stopped",
+            args.first().unwrap_or(&""),
+            timeout.as_secs()
+        ),
+    })
+}
+
+fn message_or_status(message: String, args: &[&str], output: &Output) -> String {
+    if message.is_empty() {
+        format!("git {args:?} exited with {}", output.status)
+    } else {
+        message
     }
 }
 

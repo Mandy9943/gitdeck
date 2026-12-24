@@ -21,18 +21,23 @@ use std::time::Instant;
 
 use egui::{Color32, Galley, RichText, Ui};
 
-use crate::ui::agent_view::AgentTabState;
+use crate::git::hunk::HunkRef;
 use crate::git::{
-    BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
+    BranchInfo, CommitFile, CommitNode, ConflictSide, DiffDocument, DiffSource, FileChange,
+    RepoEntry, RepoOperation, RepoStatus,
     worktree::{DirEntry, TreeRoot},
 };
 use crate::highlight;
 use crate::theme;
+use crate::ui::agent_view::AgentTabState;
 use crate::ui::image_view::ImageTabState;
 use crate::worker::{GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(10.5).strong().color(theme::TEXT_MUTED)
+    RichText::new(text)
+        .size(10.5)
+        .strong()
+        .color(theme::TEXT_MUTED)
 }
 
 /// A row of labels that opens or acts on something: clicks and right-clicks
@@ -128,6 +133,28 @@ pub enum UiCommand {
         repo_root: PathBuf,
         change: FileChange,
     },
+    RequestDiscardHunk {
+        repo_root: PathBuf,
+        hunk: HunkRef,
+    },
+    RequestResolve {
+        repo_root: PathBuf,
+        path: String,
+        side: ConflictSide,
+        operation: Option<RepoOperation>,
+    },
+    RequestAbort {
+        repo_root: PathBuf,
+        repo_name: String,
+        operation: RepoOperation,
+    },
+    FetchAll,
+    /// Save a tab's edits even though its file changed on disk.
+    OverwriteFile(u64),
+    /// Drop a tab's edits and show the file as it is on disk.
+    ReloadFromDisk(u64),
+    SaveAllAndQuit,
+    QuitWithoutSaving,
     OpenBranchDropdown(PathBuf),
     OpenCreateBranchModal(PathBuf),
     SelectTab(usize),
@@ -234,7 +261,11 @@ impl Default for RepoGraphState {
 pub struct RepoUiState {
     pub entry: RepoEntry,
     pub status_seq: u64,
+    /// Sequence of the newest status shown; answers can arrive out of order.
+    pub status_shown_seq: u64,
+    /// An action that writes the index or the working tree is running.
     pub action_busy: bool,
+    pub amend: bool,
     pub changes_expanded: bool,
     pub commit_message: String,
     pub branches: Vec<BranchInfo>,
@@ -244,11 +275,35 @@ pub struct RepoUiState {
 }
 
 impl RepoUiState {
+    /// Shows a status answer unless a newer one is already on screen.
+    pub fn apply_status(&mut self, seq: u64, result: Result<RepoStatus, String>) {
+        if seq < self.status_shown_seq {
+            return;
+        }
+        self.status_shown_seq = seq;
+        self.entry.loading = seq != self.status_seq;
+        match result {
+            Ok(status) => {
+                self.entry.status = status;
+                self.entry.error = None;
+            }
+            Err(err) => self.entry.error = Some(err),
+        }
+    }
+
+    /// Amending rewrites the last commit, so not once it is on the remote.
+    pub fn can_amend(&self) -> bool {
+        let status = &self.entry.status;
+        status.operation.is_none() && (status.upstream.is_none() || status.ahead > 0)
+    }
+
     pub fn new(entry: RepoEntry) -> Self {
         Self {
             entry,
             status_seq: 0,
+            status_shown_seq: 0,
             action_busy: false,
+            amend: false,
             changes_expanded: true,
             commit_message: String::new(),
             branches: Vec::new(),
@@ -325,6 +380,13 @@ impl EditorBuffer {
         buf
     }
 
+    pub fn revert(&mut self) {
+        self.text = self.saved_text.clone();
+        self.dirty = false;
+        self.cache.cached_galley = None;
+        self.rebuild_gutter();
+    }
+
     pub fn rebuild_gutter(&mut self) {
         self.line_count = self.text.bytes().filter(|&b| b == b'\n').count() + 1;
         let digits = self.line_count.to_string().len().max(3);
@@ -350,7 +412,11 @@ pub fn file_location_menu(
     commands: &mut Vec<UiCommand>,
 ) {
     let items = [
-        ("Reveal in File Manager", true, OpenTarget::RevealInFileManager),
+        (
+            "Reveal in File Manager",
+            true,
+            OpenTarget::RevealInFileManager,
+        ),
         ("Open with Default App", can_open, OpenTarget::DefaultApp),
     ];
     for (label, enabled, target) in items {
@@ -383,7 +449,14 @@ pub struct OpenTab {
     pub agent: Option<AgentTabState>,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
+    /// Nothing to show yet, as opposed to refreshing what is on screen.
     pub loading: bool,
+    /// What it shows may be outdated; reloaded once the tab is in front.
+    pub stale: bool,
+    /// The load being waited for; the answer to any other one is ignored.
+    pub load_id: Option<u64>,
+    /// The user chose to load it despite its size.
+    pub force_large: bool,
     pub error: Option<String>,
     pub mode: TabMode,
     pub editor: Option<EditorBuffer>,
@@ -446,6 +519,9 @@ impl OpenTab {
             left_highlighted: Vec::new(),
             right_highlighted: Vec::new(),
             loading: true,
+            stale: true,
+            load_id: None,
+            force_large: false,
             error: None,
             mode,
             editor: None,
@@ -487,6 +563,16 @@ impl OpenTab {
                 .map_or(0, |d| d.rows.len() + d.inline_rows.len()),
         };
         (self.mode, len)
+    }
+
+    /// Asks for a fresh load, dropping the one in progress: it may predate the reason.
+    pub fn reload(&mut self) {
+        self.stale = true;
+        self.load_id = None;
+    }
+
+    pub fn wants_load(&self) -> bool {
+        self.stale && self.load_id.is_none() && (self.loading || !self.is_dirty())
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -550,6 +636,29 @@ pub enum ModalState {
         change: FileChange,
         is_dir: bool,
         is_symlink: bool,
+    },
+    ConfirmDiscardHunk {
+        repo_root: PathBuf,
+        hunk: HunkRef,
+    },
+    ConfirmResolve {
+        repo_root: PathBuf,
+        path: String,
+        side: ConflictSide,
+        operation: Option<RepoOperation>,
+    },
+    ConfirmAbort {
+        repo_root: PathBuf,
+        repo_name: String,
+        operation: RepoOperation,
+    },
+    /// The file changed on disk since the edit buffer was loaded.
+    ConfirmOverwrite {
+        tab_id: u64,
+        title: String,
+    },
+    ConfirmQuit {
+        dirty_count: usize,
     },
     ConfirmCloseTab {
         tab_idx: usize,
@@ -634,6 +743,59 @@ mod row_tests {
         frame(&ctx, vec![Event::PointerMoved(at)], &mut row, &mut text);
         frame(&ctx, vec![press(true)], &mut row, &mut text);
         frame(&ctx, vec![press(false)], &mut row, &mut text);
-        assert!(row.expect("row drawn").clicked(), "clicking the name must open it");
+        assert!(
+            row.expect("row drawn").clicked(),
+            "clicking the name must open it"
+        );
+    }
+
+    #[test]
+    fn an_older_status_answer_does_not_replace_a_newer_one() {
+        let mut repo = RepoUiState::new(RepoEntry {
+            id: crate::git::RepoId(0),
+            name: "app".into(),
+            root: PathBuf::from("/app"),
+            rel_path: ".".into(),
+            enabled: true,
+            status: RepoStatus::default(),
+            loading: true,
+            error: None,
+        });
+        let on_branch = |name: &str| {
+            Ok(RepoStatus {
+                branch: name.into(),
+                ..RepoStatus::default()
+            })
+        };
+        repo.status_seq = 3;
+        repo.apply_status(2, on_branch("newer"));
+        assert!(repo.entry.loading, "answer 3 is still on its way");
+        repo.apply_status(1, on_branch("older"));
+        assert_eq!(repo.entry.status.branch, "newer");
+        repo.apply_status(3, on_branch("last"));
+        assert_eq!(repo.entry.status.branch, "last");
+        assert!(!repo.entry.loading);
+    }
+
+    #[test]
+    fn a_tab_loads_once_at_a_time_and_never_over_unsaved_edits() {
+        let source = DiffSource::Unstaged {
+            path: "a.txt".into(),
+        };
+        let mut tab = OpenTab::new_loading(1, PathBuf::new(), String::new(), source, false);
+        assert!(tab.wants_load());
+        tab.stale = false;
+        tab.load_id = Some(1);
+
+        tab.stale = true;
+        assert!(!tab.wants_load(), "one is in progress");
+        tab.reload();
+        assert!(tab.wants_load(), "that one was dropped");
+
+        tab.loading = false;
+        let mut editor = EditorBuffer::from_text("loaded".into());
+        editor.dirty = true;
+        tab.editor = Some(editor);
+        assert!(!tab.wants_load());
     }
 }

@@ -100,7 +100,7 @@ fn subscribe_then_events() {
     let (seq, terminals, mut stream) = conn.subscribe().unwrap();
     assert_eq!(seq, 3);
     assert_eq!(terminals[0].address, "t1");
-    match stream.next().unwrap() {
+    match stream.next_notification().unwrap() {
         Notification::Event { seq, kind, .. } => {
             assert_eq!(seq, 4);
             assert_eq!(kind, "status");

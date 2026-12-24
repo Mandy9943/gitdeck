@@ -16,7 +16,14 @@ pub fn get_commit_log(
     let skip_arg = format!("--skip={skip}");
     let format_arg = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%cr%x1f%ci%x1f%D%x1f%s%x1e";
 
-    let mut args = vec!["log", "--topo-order", "--decorate=short", &limit_arg, &skip_arg, format_arg];
+    let mut args = vec![
+        "log",
+        "--topo-order",
+        "--decorate=short",
+        &limit_arg,
+        &skip_arg,
+        format_arg,
+    ];
     if all_branches {
         args.push("--all");
     }
@@ -58,6 +65,7 @@ pub fn get_commit_files(repo: &Path, hash: &str) -> Result<Vec<CommitFile>, Stri
             "diff-tree",
             "--no-commit-id",
             "--name-status",
+            "-z",
             "-r",
             "-M",
             "--root",
@@ -69,28 +77,21 @@ pub fn get_commit_files(repo: &Path, hash: &str) -> Result<Vec<CommitFile>, Stri
     Ok(parse_commit_files(&text))
 }
 
+/// Parses `git diff-tree --name-status -z`: status, path and (for renames and copies)
+/// the new path, each ending in NUL.
 pub fn parse_commit_files(raw: &str) -> Vec<CommitFile> {
     let mut files = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = trimmed.split('\t').collect();
-        if parts.len() < 2 {
-            continue;
-        }
-        let code = parts[0].chars().next().unwrap_or('M');
-        let status = ChangeKind::from_status_char(code);
-        let (path, orig_path) = if (code == 'R' || code == 'C') && parts.len() >= 3 {
-            (parts[2].to_owned(), Some(parts[1].to_owned()))
-        } else {
-            (parts[1].to_owned(), None)
+    let mut fields = raw.split('\0');
+    while let (Some(code), Some(first)) = (fields.next(), fields.next()) {
+        let code = code.chars().next().unwrap_or('M');
+        let (path, orig_path) = match code {
+            'R' | 'C' => (fields.next().unwrap_or(first), Some(first.to_owned())),
+            _ => (first, None),
         };
         files.push(CommitFile {
-            path,
+            path: path.to_owned(),
             orig_path,
-            status,
+            status: ChangeKind::from_status_char(code),
         });
     }
     files
@@ -223,13 +224,10 @@ pub fn assign_graph_lanes(commits: &mut [CommitNode]) {
             let col = lanes[primary].as_ref().map(|(_, c)| *c).unwrap_or(0);
             (primary, col, true)
         } else {
-            let free = lanes
-                .iter()
-                .position(Option::is_none)
-                .unwrap_or_else(|| {
-                    lanes.push(None);
-                    lanes.len() - 1
-                });
+            let free = lanes.iter().position(Option::is_none).unwrap_or_else(|| {
+                lanes.push(None);
+                lanes.len() - 1
+            });
             let col = next_color;
             next_color = next_color.wrapping_add(1);
             (free, col, false)
@@ -293,13 +291,10 @@ pub fn assign_graph_lanes(commits: &mut [CommitNode]) {
                         color_idx: col,
                     });
                 } else {
-                    let target_lane = lanes
-                        .iter()
-                        .position(Option::is_none)
-                        .unwrap_or_else(|| {
-                            lanes.push(None);
-                            lanes.len() - 1
-                        });
+                    let target_lane = lanes.iter().position(Option::is_none).unwrap_or_else(|| {
+                        lanes.push(None);
+                        lanes.len() - 1
+                    });
                     let col = next_color;
                     next_color = next_color.wrapping_add(1);
                     lanes[target_lane] = Some((parent_hash.clone(), col));
@@ -363,15 +358,17 @@ mod tests {
         assert_eq!(commits[2].lane, 0);
         // c_base sits in lane 0 and receives incoming merge from lane 1
         assert_eq!(commits[3].lane, 0);
-        assert!(commits[3]
-            .incoming_edges
-            .iter()
-            .any(|e| e.from_lane == 1 && e.to_lane == 0));
+        assert!(
+            commits[3]
+                .incoming_edges
+                .iter()
+                .any(|e| e.from_lane == 1 && e.to_lane == 0)
+        );
     }
 
     #[test]
     fn parses_commit_files_including_renames() {
-        let raw = "A\tsrc/a.ts\nM\tsrc/b.ts\nR100\tsrc/old.ts\tsrc/new.ts\nD\tsrc/del.ts\n";
+        let raw = "A\0src/a.ts\0M\0src/b.ts\0R100\0src/old.ts\0src/new.ts\0D\0src/del.ts\0";
         let files = parse_commit_files(raw);
         assert_eq!(files.len(), 4);
         assert_eq!(files[0].status, ChangeKind::Added);

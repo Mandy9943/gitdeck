@@ -155,7 +155,7 @@ fn stream_events(out: &Emitter, attempt: &mut u32) -> Result<(), ClientError> {
         return Ok(());
     }
     loop {
-        let n = stream.next()?;
+        let n = stream.next_notification()?;
         if model.apply(n) && !out.emit(HerdrEvent::Terminals(model.live())) {
             return Ok(());
         }
@@ -267,7 +267,13 @@ fn handle_request(req: HerdrRequest, out: &Emitter) {
             // or a program that ended by itself): what Kill wanted has happened.
             let target = json!({"terminal": address});
             let result = call("terminal.kill", target.clone())
-                .or_else(|e| if e.kind() == Some("not_found") { Ok(Value::Null) } else { Err(e) })
+                .or_else(|e| {
+                    if e.kind() == Some("not_found") {
+                        Ok(Value::Null)
+                    } else {
+                        Err(e)
+                    }
+                })
                 .and_then(|_| call("terminal.rm", target));
             if let Err(e) = result
                 && e.kind() != Some("not_found")

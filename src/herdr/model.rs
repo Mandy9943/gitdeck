@@ -248,8 +248,11 @@ impl ChildTabs {
         has_tab: impl Fn(&str) -> bool,
     ) -> Vec<(String, String)> {
         if !terminals.is_empty() {
-            self.opened
-                .retain(|(a, ms)| terminals.iter().any(|t| &t.address == a && t.created_ms == *ms));
+            self.opened.retain(|(a, ms)| {
+                terminals
+                    .iter()
+                    .any(|t| &t.address == a && t.created_ms == *ms)
+            });
         }
         let mut open = Vec::new();
         for t in terminals {
@@ -531,7 +534,10 @@ mod tests {
         assert_eq!(params["argv"], json!(["claude", "fix the login"]));
         assert_eq!(params["cwd"], "/w/api");
         assert_eq!(params["no_parent"], true);
-        assert!(params["labels"].get(SHELL_LABEL).is_none(), "an agent, not a shell");
+        assert!(
+            params["labels"].get(SHELL_LABEL).is_none(),
+            "an agent, not a shell"
+        );
         let blank = agent_run_params(Path::new("/w/api"), &argv, Some("  "));
         assert_eq!(blank["argv"], json!(["claude"]));
     }
@@ -547,7 +553,10 @@ mod tests {
             t("t1", None, 500, &["claude"]),
             t("t2", Some("t1"), 900, &["claude"]),
         ];
-        assert!(tabs.to_open(&list, open).is_empty(), "started before GitDeck: left alone");
+        assert!(
+            tabs.to_open(&list, open).is_empty(),
+            "started before GitDeck: left alone"
+        );
 
         list.push(t("t3", Some("t1"), 1100, &["claude", "audit deps"]));
         list.push(t("t4", Some("t9"), 1100, &["claude"]));
@@ -563,13 +572,19 @@ mod tests {
         // t6's program turns out to be an agent (a wrapper script that runs claude).
         list[5] = term(json!({"address": "t6", "parent": "t1", "created_ms": 1100,
             "argv": ["run.sh"], "foreground": {"pid": 1, "name": "claude", "cwd": "/w"}}));
-        assert_eq!(tabs.to_open(&list, open), vec![("t6".to_owned(), "t1".to_owned())]);
+        assert_eq!(
+            tabs.to_open(&list, open),
+            vec![("t6".to_owned(), "t1".to_owned())]
+        );
 
         // Connection to hc lost (empty list) and back: what was open stays closed,
         // and a child born meanwhile still opens.
         assert!(tabs.to_open(&[], open).is_empty());
         list.push(t("t7", Some("t1"), 1200, &["claude"]));
-        assert_eq!(tabs.to_open(&list, open), vec![("t7".to_owned(), "t1".to_owned())]);
+        assert_eq!(
+            tabs.to_open(&list, open),
+            vec![("t7".to_owned(), "t1".to_owned())]
+        );
     }
 
     #[test]
@@ -595,7 +610,11 @@ mod tests {
         assert_eq!(named.display_name(), "dev server");
         assert_eq!(named.tab_title(), "dev server");
         let plain = term(json!({"address": "t16", "title": "cesar@host: ~/aulas"}));
-        assert_eq!(plain.tab_title(), "t16", "a shell's long title stays off the tab");
+        assert_eq!(
+            plain.tab_title(),
+            "t16",
+            "a shell's long title stays off the tab"
+        );
         let blank = term(json!({"address": "t16", "labels": {"gitdeck.title": "  "}}));
         assert_eq!(blank.tab_title(), "t16");
     }
@@ -605,7 +624,10 @@ mod tests {
         let set = rename_labels("t16", " api ");
         assert_eq!(set["labels"]["gitdeck.title"], "api");
         let clear = rename_labels("t16", "");
-        assert_eq!(clear["labels"]["gitdeck.title"], "", "hc removes a label set to empty");
+        assert_eq!(
+            clear["labels"]["gitdeck.title"], "",
+            "hc removes a label set to empty"
+        );
     }
 
     #[test]

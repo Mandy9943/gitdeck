@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use super::runner::{run_git_read, run_git_write};
-use super::{BranchInfo, ChangeKind, FileChange, resolve_repo_path};
+use super::runner::{FETCH_TIMEOUT, run_git_read, run_git_write, run_git_write_with};
+use super::{BranchInfo, ChangeKind, ConflictSide, FileChange, RepoOperation, resolve_repo_path};
 
 pub fn validate_ref_name(name: &str) -> Result<&str, String> {
     let trimmed = name.trim();
@@ -23,15 +23,35 @@ pub fn validate_ref_name(name: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-pub fn stage_file(repo: &Path, path: &str) -> Result<String, String> {
-    run_git_write(repo, &["add", "--", path])
+/// Runs a command on exact paths. Without the flag git reads `[id]` or `*` in a file
+/// name as a pattern and also touches other files that match it.
+fn run_on_paths(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let mut full = vec!["--literal-pathspecs"];
+    full.extend(args);
+    run_git_write(repo, &full)
 }
 
-pub fn unstage_file(repo: &Path, path: &str) -> Result<String, String> {
-    match run_git_write(repo, &["reset", "-q", "HEAD", "--", path]) {
+pub fn stage_file(repo: &Path, path: &str) -> Result<String, String> {
+    run_on_paths(repo, &["add", "--", path])
+}
+
+/// `orig_path` is the old name of a staged rename: its deletion is unstaged too.
+pub fn unstage_file(repo: &Path, path: &str, orig_path: Option<&str>) -> Result<String, String> {
+    let mut paths = vec![path];
+    if let Some(orig) = orig_path {
+        // A copy keeps its original in the index, possibly with staged changes of its own.
+        let still_there =
+            !run_git_read(repo, &["--literal-pathspecs", "ls-files", "-z", "--", orig])?.is_empty();
+        if !still_there {
+            paths.push(orig);
+        }
+    }
+    let mut reset = vec!["reset", "-q", "HEAD", "--"];
+    reset.extend(&paths);
+    match run_on_paths(repo, &reset) {
         Ok(out) => Ok(out),
         Err(err) if is_unborn_head_error(&err) => {
-            run_git_write(repo, &["rm", "--cached", "-q", "--", path])
+            run_on_paths(repo, &["rm", "--cached", "-q", "--", path])
         }
         Err(err) => Err(err),
     }
@@ -57,8 +77,9 @@ pub fn discard_file(repo: &Path, change: &FileChange) -> Result<String, String> 
         match fs::symlink_metadata(&full) {
             Ok(meta) => {
                 if !meta.file_type().is_symlink() && meta.is_dir() {
-                    fs::remove_dir_all(&full)
-                        .map_err(|e| format!("Failed to remove directory {}: {e}", full.display()))?;
+                    fs::remove_dir_all(&full).map_err(|e| {
+                        format!("Failed to remove directory {}: {e}", full.display())
+                    })?;
                 } else {
                     fs::remove_file(&full)
                         .map_err(|e| format!("Failed to remove file {}: {e}", full.display()))?;
@@ -71,16 +92,85 @@ pub fn discard_file(repo: &Path, change: &FileChange) -> Result<String, String> 
             Err(err) => Err(format!("Failed to inspect {}: {err}", full.display())),
         }
     } else {
-        run_git_write(repo, &["restore", "--worktree", "--", &change.path])
+        run_on_paths(repo, &["restore", "--worktree", "--", &change.path])
     }
 }
 
-pub fn commit(repo: &Path, message: &str) -> Result<String, String> {
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
-        return Err("Commit message cannot be empty".to_owned());
+/// An amend with an empty message keeps the one the commit had.
+pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String> {
+    match (message.trim(), amend) {
+        ("", false) => Err("Commit message cannot be empty".to_owned()),
+        ("", true) => run_git_write(repo, &["commit", "--amend", "--no-edit"]),
+        (text, false) => run_git_write(repo, &["commit", "-m", text]),
+        (text, true) => run_git_write(repo, &["commit", "--amend", "-m", text]),
     }
-    run_git_write(repo, &["commit", "-m", trimmed])
+}
+
+pub fn stash_push(repo: &Path) -> Result<String, String> {
+    run_git_write(repo, &["stash", "push", "--include-untracked"])
+}
+
+pub fn stash_pop(repo: &Path) -> Result<String, String> {
+    run_git_write(repo, &["stash", "pop"])
+}
+
+/// Keeps one side of a conflicted file and marks it resolved.
+pub fn resolve_conflict(repo: &Path, path: &str, side: ConflictSide) -> Result<String, String> {
+    let (stage, flag) = match side {
+        ConflictSide::Ours => ("2", "--ours"),
+        ConflictSide::Theirs => ("3", "--theirs"),
+    };
+    let entries = run_git_read(
+        repo,
+        &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path],
+    )?;
+    let entries = String::from_utf8_lossy(&entries);
+    // Each entry is `<mode> <hash> <stage>\t<path>`.
+    let stages: Vec<&str> = entries
+        .split('\0')
+        .filter_map(|e| e.split('\t').next()?.split(' ').nth(2))
+        .collect();
+    if stages.is_empty() {
+        return Err(format!("{path} is no longer in conflict"));
+    }
+    if !stages.contains(&stage) {
+        // That side deleted the file.
+        return run_on_paths(repo, &["rm", "-q", "--", path]);
+    }
+    run_on_paths(repo, &["checkout", flag, "--", path])?;
+    stage_file(repo, path)
+}
+
+pub fn abort_operation(repo: &Path, operation: RepoOperation) -> Result<String, String> {
+    run_git_write(repo, &[operation.command(), "--abort"])
+}
+
+/// Staged files marked as resolved with `<<<<<<<` lines still in them.
+fn files_with_conflict_markers(repo: &Path) -> Vec<String> {
+    // It also checks whitespace and fails when it finds anything, so its findings
+    // arrive as an error: `<path>:<line>: leftover conflict marker`.
+    let report = match run_git_read(repo, &["diff", "--cached", "--check"]) {
+        Ok(_) => return Vec::new(),
+        Err(report) => report,
+    };
+    let mut files: Vec<String> = report
+        .lines()
+        .filter_map(|line| line.strip_suffix(": leftover conflict marker"))
+        .filter_map(|place| Some(place.rsplit_once(':')?.0.to_owned()))
+        .collect();
+    files.dedup();
+    files
+}
+
+pub fn continue_operation(repo: &Path, operation: RepoOperation) -> Result<String, String> {
+    let unresolved = files_with_conflict_markers(repo);
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "Conflict markers are still in: {}",
+            unresolved.join(", ")
+        ));
+    }
+    run_git_write(repo, &[operation.command(), "--continue"])
 }
 
 pub fn list_branches(repo: &Path) -> Result<Vec<BranchInfo>, String> {
@@ -161,7 +251,7 @@ pub fn create_branch(repo: &Path, name: &str, base: Option<&str>) -> Result<Stri
 }
 
 pub fn fetch(repo: &Path) -> Result<String, String> {
-    run_git_write(repo, &["fetch", "--all", "--prune"])
+    run_git_write_with(repo, &["fetch", "--all", "--prune"], None, FETCH_TIMEOUT)
 }
 
 pub fn pull(repo: &Path) -> Result<String, String> {
@@ -256,16 +346,18 @@ mod tests {
         assert!(!dir.exists());
 
         // Path traversal must be rejected
-        assert!(discard_file(
-            &repo,
-            &FileChange {
-                path: "../escape.txt".into(),
-                orig_path: None,
-                status: ChangeKind::Untracked,
-                staged: false,
-            },
-        )
-        .is_err());
+        assert!(
+            discard_file(
+                &repo,
+                &FileChange {
+                    path: "../escape.txt".into(),
+                    orig_path: None,
+                    status: ChangeKind::Untracked,
+                    staged: false,
+                },
+            )
+            .is_err()
+        );
 
         let _ = fs::remove_dir_all(&repo);
     }
