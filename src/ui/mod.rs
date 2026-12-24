@@ -160,11 +160,9 @@ pub enum UiCommand {
     SelectTab(usize),
     CloseTab(usize),
     CloseTabs(TabScope),
-    ForceCloseTab(usize),
     ForceCloseTabIds(Vec<u64>),
     SaveAndCloseTabIds(Vec<u64>),
     SaveTab(usize),
-    SaveAndCloseTab(usize),
     SaveAllAndOpenWorkspace(PathBuf),
     RevertTab(usize),
     SetSplitDiff(bool),
@@ -661,7 +659,7 @@ pub enum ModalState {
         dirty_count: usize,
     },
     ConfirmCloseTab {
-        tab_idx: usize,
+        tab_id: u64,
         title: String,
     },
     ConfirmCloseWorkspace {

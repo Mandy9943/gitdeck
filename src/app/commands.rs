@@ -331,7 +331,7 @@ impl GitDeckApp {
                     if let Some(tab) = self.tabs.get(idx) {
                         if tab.is_dirty() {
                             self.modal = Some(ModalState::ConfirmCloseTab {
-                                tab_idx: idx,
+                                tab_id: tab.id,
                                 title: tab.title.clone(),
                             });
                         } else {
@@ -341,9 +341,6 @@ impl GitDeckApp {
                 }
                 UiCommand::CloseTabs(scope) => {
                     self.close_tabs(scope);
-                }
-                UiCommand::ForceCloseTab(idx) => {
-                    self.force_close_tab(idx);
                 }
                 UiCommand::ForceCloseTabIds(ids) => {
                     self.force_close_tab_ids(&ids);
@@ -363,11 +360,6 @@ impl GitDeckApp {
                 }
                 UiCommand::SaveTab(idx) => {
                     self.save_tab(idx);
-                }
-                UiCommand::SaveAndCloseTab(idx) => {
-                    if self.save_tab(idx) {
-                        self.force_close_tab(idx);
-                    }
                 }
                 UiCommand::RevertTab(idx) => {
                     if let Some(tab) = self.tabs.get_mut(idx)
