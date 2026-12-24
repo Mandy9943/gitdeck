@@ -1,7 +1,7 @@
 use super::*;
 
 impl GitDeckApp {
-    /// Marks the tabs that show files on disk; each reloads when it is in front.
+    /// Marks the tabs that show files on disk; each reloads once it is on screen.
     pub(super) fn refresh_open_working_tabs(&mut self, only_repo: Option<&Path>) {
         for tab in &mut self.tabs {
             let in_scope = only_repo.is_none_or(|repo| tab.repo_root == repo);
@@ -11,25 +11,27 @@ impl GitDeckApp {
         }
     }
 
-    /// Loads the tab in front if what it shows is outdated, one load at a time.
-    pub(super) fn load_active_tab(&mut self) {
-        let Some(tab) = self.focused_idx().and_then(|i| self.tabs.get_mut(i)) else {
-            return;
-        };
-        if !tab.wants_load() {
-            return;
+    /// Loads the tabs on screen that show something outdated, one load each at a time.
+    pub(super) fn load_visible_tabs(&mut self) {
+        for id in self.panes.visible() {
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            if !tab.wants_load() {
+                continue;
+            }
+            self.next_load_id += 1;
+            tab.stale = false;
+            tab.load_id = Some(self.next_load_id);
+            self.worker.send(WorkerRequest::LoadDiff {
+                generation: self.generation,
+                tab_id: tab.id,
+                load_id: self.next_load_id,
+                repo_root: tab.repo_root.clone(),
+                source: tab.source.clone(),
+                force_large: tab.force_large,
+            });
         }
-        self.next_load_id += 1;
-        tab.stale = false;
-        tab.load_id = Some(self.next_load_id);
-        self.worker.send(WorkerRequest::LoadDiff {
-            generation: self.generation,
-            tab_id: tab.id,
-            load_id: self.next_load_id,
-            repo_root: tab.repo_root.clone(),
-            source: tab.source.clone(),
-            force_large: tab.force_large,
-        });
     }
 
     /// Closes the tabs of `side` in `scope` that have no unsaved edits right away, then asks

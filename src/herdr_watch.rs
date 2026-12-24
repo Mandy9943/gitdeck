@@ -83,9 +83,9 @@ impl AgentWatch {
         !dead.is_empty()
     }
 
-    /// Re-reads the observed screens; `on_view` is the agent someone is looking at,
-    /// which stops counting as done. True when any state changed.
-    pub fn poll(&mut self, on_view: Option<&str>, ctx: &Context) -> bool {
+    /// Re-reads the observed screens; `on_view` are the agents on screen, which
+    /// stop counting as done. True when any state changed.
+    pub fn poll(&mut self, on_view: &[String], ctx: &Context) -> bool {
         if self.wanted.is_empty() {
             return false;
         }
@@ -100,7 +100,7 @@ impl AgentWatch {
             let text = session.view().parser.screen().contents();
             changed |= self.tracker.update(address, screen_activity(&text));
         }
-        if let Some(address) = on_view {
+        for address in on_view {
             changed |= self.tracker.mark_seen(address);
         }
         changed

@@ -373,14 +373,6 @@ impl GitDeckApp {
                 UiCommand::SetSplitDiff(split) => {
                     self.config.split_diff = split;
                     self.config.save();
-                    if let Some(idx) = self.focused_idx()
-                        && let Some(tab) = self.tabs.get_mut(idx)
-                    {
-                        tab.current_hunk = 0;
-                        if tab.search_open {
-                            diff_view::recompute_search_matches(tab, split);
-                        }
-                    }
                 }
                 UiCommand::AdjustFontSize(delta) => {
                     self.config.font_size = (self.config.font_size + delta).clamp(10.0, 22.0);

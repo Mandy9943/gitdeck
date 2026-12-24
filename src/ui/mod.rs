@@ -483,6 +483,9 @@ pub struct OpenTab {
     pub preview_text: Option<String>,
     pub preview_cache: egui_commonmark::CommonMarkCache,
     pub current_hunk: usize,
+    pub h_scroll: f32,
+    /// How its diff is laid out where it was last drawn.
+    pub split_diff: bool,
     pub scroll_to_row: Option<usize>,
     pub search_open: bool,
     pub search_query: String,
@@ -549,6 +552,8 @@ impl OpenTab {
             preview_text: None,
             preview_cache: egui_commonmark::CommonMarkCache::default(),
             current_hunk: 0,
+            h_scroll: 0.0,
+            split_diff: true,
             scroll_to_row: None,
             search_open: false,
             search_query: String::new(),
@@ -600,11 +605,11 @@ impl OpenTab {
         self.editor.as_ref().is_some_and(|e| e.dirty)
     }
 
-    pub fn step_hunk(&mut self, split_diff: bool, forward: bool) {
+    pub fn step_hunk(&mut self, forward: bool) {
         let Some(doc) = &self.doc else {
             return;
         };
-        let hunks = if split_diff {
+        let hunks = if self.split_diff {
             &doc.hunk_starts
         } else {
             &doc.inline_hunk_starts

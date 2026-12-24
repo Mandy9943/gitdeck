@@ -51,9 +51,9 @@ pub fn phrase_to_paste(text: &str, pasted_any: bool) -> String {
     }
 }
 
-/// Dictation belongs to one tab; looking at any other stops it.
-pub fn should_stop(target: &str, active_agent: Option<&str>) -> bool {
-    active_agent != Some(target)
+/// Dictation belongs to one tab, and stops once that tab is off the screen.
+pub fn should_stop(target: &str, visible_agents: &[String]) -> bool {
+    !visible_agents.iter().any(|a| a == target)
 }
 
 /// Phrases still on their way belong to the old tab, so a new dictation waits for them.
@@ -76,10 +76,11 @@ mod tests {
     }
 
     #[test]
-    fn switching_or_closing_the_tab_stops() {
-        assert!(!should_stop("w1:t2", Some("w1:t2")));
-        assert!(should_stop("w1:t2", Some("w1:t3")));
-        assert!(should_stop("w1:t2", None));
+    fn dictation_lasts_while_its_agent_is_on_screen() {
+        let on = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!should_stop("w1:t2", &on(&["w1:t3", "w1:t2"])));
+        assert!(should_stop("w1:t2", &on(&["w1:t3"])));
+        assert!(should_stop("w1:t2", &[]));
     }
 
     #[test]

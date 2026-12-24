@@ -31,7 +31,6 @@ pub fn show_central_area(
     repos: &[RepoUiState],
     split_diff: bool,
     font_size: f32,
-    h_scroll: &mut f32,
     herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
@@ -62,14 +61,15 @@ pub fn show_central_area(
             }
 
             // 2) Sub-header / breadcrumb + actions
-            show_tab_subheader(ui, idx, tab, split_diff, commands);
+            tab.show_split(split_diff);
+            show_tab_subheader(ui, idx, tab, commands);
 
             // 3) Optional search bar (Ctrl+F)
             if tab.search_open {
                 if tab.search_key != tab.search_key() {
-                    recompute_search_matches(tab, split_diff);
+                    recompute_search_matches(tab);
                 }
-                show_search_bar(ui, tab, split_diff);
+                show_search_bar(ui, tab);
             }
 
             if tab.loading {
@@ -183,7 +183,8 @@ pub fn show_central_area(
                 .then(|| tab.search_matches.get(tab.search_idx).copied())
                 .flatten();
             let mut scroll_to_row = tab.scroll_to_row.take();
-            let hunks = HunkButtons::of(tab, doc, split_diff);
+            let mut h_scroll = tab.h_scroll;
+            let hunks = HunkButtons::of(tab, doc);
             if split_diff {
                 show_split_diff(
                     ui,
@@ -195,7 +196,7 @@ pub fn show_central_area(
                     search_query,
                     current_match,
                     font_size,
-                    h_scroll,
+                    &mut h_scroll,
                     hunks.as_ref(),
                     commands,
                 );
@@ -210,11 +211,12 @@ pub fn show_central_area(
                     search_query,
                     current_match,
                     font_size,
-                    h_scroll,
+                    &mut h_scroll,
                     hunks.as_ref(),
                     commands,
                 );
             }
+            tab.h_scroll = h_scroll;
         });
 }
 
@@ -484,13 +486,8 @@ fn tab_context_menu(
     }
 }
 
-fn show_tab_subheader(
-    ui: &mut Ui,
-    idx: usize,
-    tab: &mut OpenTab,
-    split_diff: bool,
-    commands: &mut Vec<UiCommand>,
-) {
+fn show_tab_subheader(ui: &mut Ui, idx: usize, tab: &mut OpenTab, commands: &mut Vec<UiCommand>) {
+    let split_diff = tab.split_diff;
     Frame::NONE
         .fill(theme::BG_EDITOR)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -658,14 +655,14 @@ fn show_tab_subheader(
                                 .on_hover_text("Next change hunk (Alt+Down)")
                                 .clicked()
                             {
-                                tab.step_hunk(split_diff, true);
+                                tab.step_hunk(true);
                             }
                             if ui
                                 .button(RichText::new("Prev").small())
                                 .on_hover_text("Previous change hunk (Alt+Up)")
                                 .clicked()
                             {
-                                tab.step_hunk(split_diff, false);
+                                tab.step_hunk(false);
                             }
                         }
                     } else if tab.is_dirty() && ui.button(RichText::new("Save").small()).clicked() {
@@ -741,7 +738,7 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
     tab.search_content_h = output.content_size.y;
 }
 
-fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
+fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab) {
     Frame::NONE
         .fill(theme::BG_HEADER)
         .inner_margin(Margin::symmetric(10, 4))
@@ -754,7 +751,7 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
                         .hint_text("Text to find..."),
                 );
                 if resp.changed() {
-                    recompute_search_matches(tab, split_diff);
+                    recompute_search_matches(tab);
                     tab.search_idx = 0;
                     if let Some(&first) = tab.search_matches.first() {
                         tab.scroll_to_row = Some(first);
@@ -800,7 +797,21 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
         });
 }
 
-pub fn recompute_search_matches(tab: &mut OpenTab, split_diff: bool) {
+impl OpenTab {
+    /// Side by side or inline. Hunks and matches are rows, which differ between the two.
+    pub fn show_split(&mut self, split: bool) {
+        if self.split_diff == split {
+            return;
+        }
+        self.split_diff = split;
+        self.current_hunk = 0;
+        if !self.search_query.is_empty() {
+            recompute_search_matches(self);
+        }
+    }
+}
+
+pub fn recompute_search_matches(tab: &mut OpenTab) {
     if tab.search_key.0 != tab.mode {
         // A pending jump holds a row index in Diff and a byte offset otherwise.
         tab.scroll_to_row = None;
@@ -831,7 +842,7 @@ pub fn recompute_search_matches(tab: &mut OpenTab, split_diff: bool) {
     let Some(doc) = &tab.doc else {
         return;
     };
-    if split_diff {
+    if tab.split_diff {
         for (idx, row) in doc.rows.iter().enumerate() {
             let hit_l = row
                 .left
@@ -888,7 +899,7 @@ struct HunkButtons<'a> {
 }
 
 impl<'a> HunkButtons<'a> {
-    fn of(tab: &'a OpenTab, doc: &'a DiffDocument, split_diff: bool) -> Option<Self> {
+    fn of(tab: &'a OpenTab, doc: &'a DiffDocument) -> Option<Self> {
         let (path, orig_path, staged) = match &tab.source {
             DiffSource::Unstaged { path } => (path, None, false),
             DiffSource::Staged { path, orig_path } => (path, orig_path.as_deref(), true),
@@ -899,7 +910,7 @@ impl<'a> HunkButtons<'a> {
             path,
             orig_path,
             fingerprint: doc.fingerprint,
-            starts: if split_diff {
+            starts: if tab.split_diff {
                 &doc.hunk_starts
             } else {
                 &doc.inline_hunk_starts
@@ -1311,5 +1322,38 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", bytes as f64 / 1024.0)
     } else {
         format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_the_diff_layout_recomputes_hunk_and_matches() {
+        let source = DiffSource::Unstaged {
+            path: "a.txt".into(),
+        };
+        let doc = crate::git::diff::build_diff_document(
+            "a.txt".into(),
+            String::new(),
+            "/w".into(),
+            "a.txt".into(),
+            source.clone(),
+            "a\nold\nx\n",
+            "a\nnew\nx\n",
+            8,
+            true,
+        );
+        let mut tab = OpenTab::new_loading(1, "/w".into(), "w".into(), source, false);
+        tab.doc = Some(doc);
+        tab.search_open = true;
+        tab.search_query = "x".into();
+        recompute_search_matches(&mut tab);
+        assert_eq!(tab.search_matches, vec![2]);
+        tab.current_hunk = 1;
+        tab.show_split(false);
+        assert_eq!(tab.current_hunk, 0);
+        assert_eq!(tab.search_matches, vec![3], "the line moved down one row");
     }
 }

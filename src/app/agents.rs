@@ -103,38 +103,48 @@ impl GitDeckApp {
         }
     }
 
-    pub(super) fn tick_agent_tab(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
-        let Some(tab) = self.focused_idx().and_then(|i| self.tabs.get_mut(i)) else {
+    /// Agents and terminals on screen, the focused one first.
+    pub(super) fn visible_agents(&self) -> Vec<String> {
+        self.panes
+            .visible()
+            .into_iter()
+            .filter_map(|id| self.tabs.iter().find(|t| t.id == id))
+            .filter_map(|t| t.agent.as_ref())
+            .map(|a| a.address.clone())
+            .collect()
+    }
+
+    /// An agent on screen in the focused window counts as seen.
+    pub(super) fn mark_visible_agents_seen(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.focused) {
             return;
-        };
-        let Some(agent) = tab.agent.as_mut() else {
-            return;
-        };
-        let Some(terminal) = self
-            .herdr_terminals
-            .iter()
-            .find(|t| t.address == agent.address)
-        else {
-            return;
-        };
-        if focused && let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {
-            agent.seen_written = Some(turn);
-            self.herdr.request(HerdrRequest::MarkSeen {
-                address: agent.address.clone(),
-                turn,
-            });
+        }
+        for address in self.visible_agents() {
+            let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == address) else {
+                continue;
+            };
+            let Some(agent) = self
+                .tabs
+                .iter_mut()
+                .filter_map(|t| t.agent.as_mut())
+                .find(|a| a.address == address)
+            else {
+                continue;
+            };
+            if let Some(turn) = agent_view::seen_to_write(terminal, agent.seen_written) {
+                agent.seen_written = Some(turn);
+                self.herdr.request(HerdrRequest::MarkSeen { address, turn });
+            }
         }
     }
 
     pub(super) fn poll_agent_activity(&mut self, ctx: &egui::Context, window_focused: bool) {
-        let on_view = self
-            .focused_idx()
-            .and_then(|i| self.tabs.get(i))
-            .and_then(|t| t.agent.as_ref())
-            .filter(|_| window_focused)
-            .map(|a| a.address.clone());
-        if self.agent_watch.poll(on_view.as_deref(), ctx) {
+        let on_view = if window_focused {
+            self.visible_agents()
+        } else {
+            Vec::new()
+        };
+        if self.agent_watch.poll(&on_view, ctx) {
             self.agent_watch.apply(&mut self.herdr_terminals);
             self.regroup_agents();
         }

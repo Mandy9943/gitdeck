@@ -73,7 +73,6 @@ pub struct GitDeckApp {
     next_load_id: u64,
     tabs: Vec<OpenTab>,
     panes: Panes,
-    h_scroll: f32,
     modal: Option<ModalState>,
     toast: Option<Toast>,
     worker: WorkerHandle,
@@ -131,7 +130,6 @@ impl GitDeckApp {
             next_load_id: 0,
             tabs: Vec::new(),
             panes: Panes::default(),
-            h_scroll: 0.0,
             modal: None,
             toast: None,
             worker,
@@ -579,7 +577,7 @@ impl GitDeckApp {
             && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
-            tab.step_hunk(self.config.split_diff, alt_down);
+            tab.step_hunk(alt_down);
         }
     }
 
@@ -803,7 +801,7 @@ impl eframe::App for GitDeckApp {
         self.drain_herdr_events(&ctx);
         self.drain_docker_events();
         self.poll_agent_activity(&ctx, focused);
-        self.tick_agent_tab(&ctx);
+        self.mark_visible_agents_seen(&ctx);
         self.tick_dictation(&ctx);
         if let Some(notice) = self.config.notice.take() {
             self.push_toast(notice.clone(), Some(notice), true);
@@ -863,7 +861,6 @@ impl eframe::App for GitDeckApp {
             &self.repos,
             self.config.split_diff,
             self.config.font_size,
-            &mut self.h_scroll,
             &self.herdr_terminals,
             &mut commands,
         );
@@ -881,7 +878,7 @@ impl eframe::App for GitDeckApp {
         }
 
         self.process_commands(commands, &ctx);
-        self.load_active_tab();
+        self.load_visible_tabs();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

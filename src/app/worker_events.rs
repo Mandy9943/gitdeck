@@ -134,10 +134,7 @@ impl GitDeckApp {
                                 }
                                 tab.doc = Some(payload.doc);
                                 if tab.search_open && !tab.search_query.is_empty() {
-                                    diff_view::recompute_search_matches(
-                                        tab,
-                                        self.config.split_diff,
-                                    );
+                                    diff_view::recompute_search_matches(tab);
                                 }
                             }
                             Err(err) => {

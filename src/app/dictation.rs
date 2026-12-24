@@ -165,7 +165,7 @@ impl GitDeckApp {
             if !live {
                 self.push_toast("The dictated agent disconnected".to_owned(), None, true);
                 self.stop_dictation();
-            } else if should_stop(&target, self.active_agent_address()) {
+            } else if should_stop(&target, &self.visible_agents()) {
                 self.stop_dictation();
             }
         }

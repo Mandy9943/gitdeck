@@ -279,4 +279,15 @@ mod tests {
         );
         assert!(t.iter().find(|tab| tab.id == 1).unwrap().is_dirty());
     }
+
+    #[test]
+    fn only_tabs_on_screen_count_as_visible() {
+        let mut t = tabs(&[(1, L), (9, R)]);
+        let mut p = Panes::default();
+        p.show(&mut t, 9);
+        p.show(&mut t, 1);
+        assert_eq!(p.visible(), vec![1, 9], "the focused one first");
+        p.cramped = true;
+        assert_eq!(p.visible(), vec![1]);
+    }
 }

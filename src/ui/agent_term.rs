@@ -202,9 +202,9 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         response.request_focus();
     }
     let focused = response.has_focus();
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(Id::unique(FOCUS_FLAG), focused));
     if focused {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::unique(FOCUS_FLAG), true));
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,
@@ -1028,5 +1028,29 @@ mod tests {
     fn paste_is_bracketed_when_the_program_asks() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
         assert_eq!(paste_bytes("x", true), b"\x1b[200~x\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn the_other_terminal_does_not_hide_which_one_has_the_keyboard() {
+        let ctx = Context::default();
+        let idle = || TermState {
+            // Keeps the test from connecting to a running hc.
+            retry_at: Some(Instant::now() + Duration::from_secs(3600)),
+            ..TermState::new()
+        };
+        let (mut a, mut b) = (idle(), idle());
+        let focused = Id::unique(("agent_terminal", "a"));
+        for _ in 0..2 {
+            ctx.memory_mut(|m| m.request_focus(focused));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.columns(2, |sides| {
+                    show_terminal(&mut sides[0], &mut a, "a", 13.0);
+                    show_terminal(&mut sides[1], &mut b, "b", 13.0);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert!(take_terminal_focus(&ctx));
+        assert!(!take_terminal_focus(&ctx), "reading it clears it");
     }
 }
