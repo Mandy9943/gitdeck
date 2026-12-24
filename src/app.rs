@@ -24,20 +24,20 @@ use crate::dictation_ui::{
     should_stop,
 };
 use crate::docker_service::{DockerEvent, DockerHandle};
-use crate::herdr_watch::AgentWatch;
-use crate::ui::containers::DockerView;
-use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
+use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
+use crate::herdr_watch::AgentWatch;
 use crate::theme;
-use crate::ui::diff_view;
-use crate::ui::image_view::ImageTabState;
 use crate::ui::agent_term;
-use crate::ui::term_text::paths_text;
 use crate::ui::agent_view::{self, AgentTabState};
+use crate::ui::containers::DockerView;
+use crate::ui::diff_view;
 use crate::ui::graph;
+use crate::ui::image_view::ImageTabState;
 use crate::ui::modals;
 use crate::ui::sidebar;
+use crate::ui::term_text::paths_text;
 use crate::ui::toolbar;
 use crate::ui::{
     CommitFilesState, DirListing, EditorBuffer, FileTreeState, ModalState, OpenTab, RepoUiState,
@@ -402,7 +402,10 @@ impl GitDeckApp {
         let Some(agent) = tab.agent.as_mut() else {
             return;
         };
-        let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == agent.address)
+        let Some(terminal) = self
+            .herdr_terminals
+            .iter()
+            .find(|t| t.address == agent.address)
         else {
             return;
         };
@@ -1077,7 +1080,8 @@ impl GitDeckApp {
                                     }
                                 }
 
-                                tab.image = payload.image.map(|preview| ImageTabState::from(*preview));
+                                tab.image =
+                                    payload.image.map(|preview| ImageTabState::from(*preview));
                                 tab.preview_text = payload.preview_text;
                                 if tab.mode == TabMode::Preview && tab.markdown_source().is_none() {
                                     tab.mode = TabMode::Diff;
@@ -1258,7 +1262,8 @@ impl GitDeckApp {
                     global,
                     project_text,
                 } => {
-                    self.config.set_agent_prompts(&project, &global, &project_text);
+                    self.config
+                        .set_agent_prompts(&project, &global, &project_text);
                     self.config.save();
                 }
                 UiCommand::LaunchAgent {
@@ -1331,7 +1336,8 @@ impl GitDeckApp {
                 UiCommand::ConfirmKill(address) => {
                     let terminal = self.herdr_terminals.iter().find(|t| t.address == address);
                     if terminal.is_some_and(Terminal::is_agent) {
-                        let name = terminal.map_or(address.clone(), |t| t.display_name().to_owned());
+                        let name =
+                            terminal.map_or(address.clone(), |t| t.display_name().to_owned());
                         self.modal = Some(ModalState::ConfirmKill { address, name });
                     } else {
                         self.herdr.request(HerdrRequest::Kill { address });
@@ -1834,9 +1840,8 @@ impl GitDeckApp {
             return;
         }
 
-        let ctrl_h = ctx.input(|i| {
-            i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H)
-        });
+        let ctrl_h = ctx
+            .input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H));
         if ctrl_h {
             commands.push(UiCommand::ToggleHistory);
         }
@@ -1858,7 +1863,10 @@ impl GitDeckApp {
             commands.push(UiCommand::ToggleDictation(address.to_owned()));
         }
         if new_terminal
-            && let Some(folder) = self.active_repo_root.clone().or_else(|| self.workspace.clone())
+            && let Some(folder) = self
+                .active_repo_root
+                .clone()
+                .or_else(|| self.workspace.clone())
         {
             commands.push(UiCommand::NewTerminal(folder));
         }
@@ -1880,9 +1888,7 @@ impl GitDeckApp {
         if ctrl_r {
             commands.push(UiCommand::RefreshAll);
         }
-        if ctrl_w
-            && let Some(idx) = self.active_tab
-        {
+        if ctrl_w && let Some(idx) = self.active_tab {
             commands.push(UiCommand::CloseTab(idx));
         }
         if ctrl_shift_w && !self.tabs.is_empty() {
@@ -1929,12 +1935,19 @@ impl GitDeckApp {
                         text.push_str(&format!(" · {n} {label}"));
                     }
                 }
-                let color = if needs_you > 0 { theme::STATUS_ERROR } else { theme::STATUS_SUCCESS };
+                let color = if needs_you > 0 {
+                    theme::STATUS_ERROR
+                } else {
+                    theme::STATUS_SUCCESS
+                };
                 (text, color)
             }
             ConnState::Connecting => ("Herdr ○ connecting".to_owned(), theme::TEXT_MUTED),
             ConnState::Disconnected => ("Herdr ○ offline".to_owned(), theme::TEXT_MUTED),
-            ConnState::Incompatible => ("Herdr ● incompatible version".to_owned(), theme::STATUS_MODIFIED),
+            ConnState::Incompatible => (
+                "Herdr ● incompatible version".to_owned(),
+                theme::STATUS_MODIFIED,
+            ),
             ConnState::Denied => ("Herdr ● access denied".to_owned(), theme::STATUS_MODIFIED),
         }
     }
@@ -2123,12 +2136,7 @@ fn prune_commit_files_cache(repo: &mut RepoUiState) {
     if repo.graph.commit_files.is_empty() {
         return;
     }
-    let valid: HashSet<&str> = repo
-        .graph
-        .commits
-        .iter()
-        .map(|c| c.hash.as_str())
-        .collect();
+    let valid: HashSet<&str> = repo.graph.commits.iter().map(|c| c.hash.as_str()).collect();
     repo.graph
         .commit_files
         .retain(|hash, _| valid.contains(hash.as_str()));

@@ -144,7 +144,10 @@ u UU N... 100644 100644 100644 100644 444 555 666 src/conflict.ts
         let st = parse_porcelain_v2(raw);
         assert_eq!(st.branch, "fix/1234-parser-cleanup");
         assert!(!st.detached);
-        assert_eq!(st.upstream.as_deref(), Some("origin/fix/1234-parser-cleanup"));
+        assert_eq!(
+            st.upstream.as_deref(),
+            Some("origin/fix/1234-parser-cleanup")
+        );
         assert_eq!(st.ahead, 3);
         assert_eq!(st.behind, 1);
 

@@ -761,11 +761,7 @@ fn run_debounce_loop(
                 Err(_) => break,
             }
         } else {
-            let next_deadline = pending
-                .values()
-                .min()
-                .copied()
-                .unwrap_or_else(Instant::now);
+            let next_deadline = pending.values().min().copied().unwrap_or_else(Instant::now);
             let wait = next_deadline.saturating_duration_since(Instant::now());
             match fs_rx.recv_timeout(wait) {
                 Ok(ev) => Some(ev),
@@ -777,8 +773,10 @@ fn run_debounce_loop(
         if let Some(Ok(event)) = msg
             && !should_ignore_fs_event(&event)
         {
-            if matches!(event.kind, EventKind::Create(CreateKind::Folder | CreateKind::Any))
-                && dir_budget > 0
+            if matches!(
+                event.kind,
+                EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            ) && dir_budget > 0
                 && let Some(watcher_arc) = watcher_weak.upgrade()
                 && let Ok(mut w) = watcher_arc.lock()
             {

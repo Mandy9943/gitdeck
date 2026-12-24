@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use egui::epaint::CubicBezierShape;
 use egui::{
-    Align, Color32, ComboBox, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
+    Align, Color32, ComboBox, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::git::{CommitNode, DiffSource, GitRef, RefKind};
@@ -79,8 +79,14 @@ fn show_graph_section(
         } else {
             Glyph::ChevronRight
         };
-        if icons::glyph_button(ui, arrow, vec2(18.0, 18.0), theme::TEXT_MUTED, "Toggle History")
-            .clicked()
+        if icons::glyph_button(
+            ui,
+            arrow,
+            vec2(18.0, 18.0),
+            theme::TEXT_MUTED,
+            "Toggle History",
+        )
+        .clicked()
         {
             *open = !*open;
         }
@@ -162,8 +168,8 @@ fn show_graph_section(
             } else {
                 "Enable a repository to inspect its history."
             })
-                .small()
-                .color(theme::TEXT_MUTED),
+            .small()
+            .color(theme::TEXT_MUTED),
         );
         return;
     };
@@ -173,12 +179,20 @@ fn show_graph_section(
     }
 
     if repo.graph.loading && repo.graph.commits.is_empty() {
-        ui.label(RichText::new("Loading commit graph...").small().color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new("Loading commit graph...")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
         return;
     }
 
     if repo.graph.commits.is_empty() {
-        ui.label(RichText::new("No commits yet.").small().color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new("No commits yet.")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
         return;
     }
 
@@ -235,21 +249,25 @@ fn show_graph_section(
                     }
 
                     // Draw swimlanes only when not filtering (filtered rows aren't contiguous)
-                    let graph_rect = Rect::from_min_size(
-                        row_rect.min,
-                        vec2(graph_col_w, row_rect.height()),
-                    );
+                    let graph_rect =
+                        Rect::from_min_size(row_rect.min, vec2(graph_col_w, row_rect.height()));
                     if needle.is_empty() {
                         let clipped = ui.painter().with_clip_rect(graph_rect);
                         paint_commit_lanes(&clipped, graph_rect, commit);
                     } else {
                         let dot_pos = pos2(graph_rect.left() + 10.0, graph_rect.center().y);
-                        ui.painter()
-                            .circle_filled(dot_pos, 3.5, theme::lane_color(commit.color_idx));
+                        ui.painter().circle_filled(
+                            dot_pos,
+                            3.5,
+                            theme::lane_color(commit.color_idx),
+                        );
                     }
 
                     let content_rect = Rect::from_min_max(
-                        pos2(row_rect.left() + if needle.is_empty() { graph_col_w } else { 22.0 }, row_rect.top()),
+                        pos2(
+                            row_rect.left() + if needle.is_empty() { graph_col_w } else { 22.0 },
+                            row_rect.top(),
+                        ),
                         pos2(row_rect.right() - 4.0, row_rect.bottom()),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
@@ -274,13 +292,13 @@ fn show_graph_section(
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(
                                         Label::new(
-                                            RichText::new(&commit.subject)
-                                                .size(12.0)
-                                                .color(if is_expanded {
+                                            RichText::new(&commit.subject).size(12.0).color(
+                                                if is_expanded {
                                                     theme::TEXT_BRIGHT
                                                 } else {
                                                     theme::TEXT_PRIMARY
-                                                }),
+                                                },
+                                            ),
                                         )
                                         .truncate(),
                                     );
@@ -359,15 +377,16 @@ fn show_graph_section(
                                             let row_resp = ui
                                                 .horizontal(|ui| {
                                                     icons::paint_file_icon(ui, &f.path);
-                                                    let resp = ui.add(
-                                                        Label::new(
-                                                            RichText::new(file_name)
-                                                                .size(12.0)
-                                                                .color(theme::TEXT_BRIGHT),
+                                                    let resp = ui
+                                                        .add(
+                                                            Label::new(
+                                                                RichText::new(file_name)
+                                                                    .size(12.0)
+                                                                    .color(theme::TEXT_BRIGHT),
+                                                            )
+                                                            .sense(Sense::click()),
                                                         )
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                                        .on_hover_cursor(CursorIcon::PointingHand);
                                                     if let Some(dir) = parent_dir {
                                                         ui.add(
                                                             Label::new(
@@ -382,10 +401,12 @@ fn show_graph_section(
                                                         Layout::right_to_left(Align::Center),
                                                         |ui| {
                                                             ui.label(
-                                                                RichText::new(f.status.short_code())
-                                                                    .monospace()
-                                                                    .size(11.0)
-                                                                    .color(status_color),
+                                                                RichText::new(
+                                                                    f.status.short_code(),
+                                                                )
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(status_color),
                                                             );
                                                         },
                                                     );
@@ -399,7 +420,10 @@ fn show_graph_section(
                                                     repo_name: repo.entry.name.clone(),
                                                     source: DiffSource::CommitFile {
                                                         hash: commit.hash.clone(),
-                                                        parent_hash: commit.parents.first().cloned(),
+                                                        parent_hash: commit
+                                                            .parents
+                                                            .first()
+                                                            .cloned(),
                                                         path: f.path.clone(),
                                                         orig_path: f.orig_path.clone(),
                                                     },
@@ -432,7 +456,11 @@ fn paint_ref_pill(ui: &mut Ui, git_ref: &GitRef) {
     let (fill, stroke, text) = if is_head {
         (theme::ACCENT, Stroke::NONE, theme::ON_ACCENT)
     } else {
-        (Color32::TRANSPARENT, Stroke::new(1.0, color.gamma_multiply(0.55)), color)
+        (
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, color.gamma_multiply(0.55)),
+            color,
+        )
     };
     Frame::NONE
         .fill(fill)

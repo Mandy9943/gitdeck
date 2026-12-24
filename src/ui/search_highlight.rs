@@ -18,7 +18,11 @@ pub fn galley_matches(galley: &Galley, pos: Pos2, needle_lower: &str, visible: R
         if !row_rect.intersects(visible) || placed.glyphs.len() < needle.len() {
             continue;
         }
-        let chars: Vec<char> = placed.glyphs.iter().map(|g| g.chr.to_ascii_lowercase()).collect();
+        let chars: Vec<char> = placed
+            .glyphs
+            .iter()
+            .map(|g| g.chr.to_ascii_lowercase())
+            .collect();
         let mut start = 0;
         while start + needle.len() <= chars.len() {
             if chars[start..start + needle.len()] != needle[..] {
@@ -46,7 +50,11 @@ pub fn paint_hits(painter: &egui::Painter, rects: &[Rect], current: bool) {
 fn hit_shapes(hit: Rect, current: bool) -> Vec<Shape> {
     let rect = hit.expand2(egui::vec2(1.0, 0.0));
     if !current {
-        return vec![Shape::rect_filled(rect, CornerRadius::same(2), theme::SEARCH_HIT)];
+        return vec![Shape::rect_filled(
+            rect,
+            CornerRadius::same(2),
+            theme::SEARCH_HIT,
+        )];
     }
     vec![
         Shape::rect_filled(rect, CornerRadius::same(2), theme::SEARCH_HIT_CURRENT),
@@ -92,7 +100,11 @@ pub fn highlight_painted_text(
     let current = target_y.and_then(|y| {
         hits.iter()
             .copied()
-            .min_by(|a, b| (a.center().y - y).abs().total_cmp(&(b.center().y - y).abs()))
+            .min_by(|a, b| {
+                (a.center().y - y)
+                    .abs()
+                    .total_cmp(&(b.center().y - y).abs())
+            })
             .filter(|hit| (hit.center().y - y).abs() < visible.height())
     });
 
@@ -194,7 +206,11 @@ mod tests {
         let mut rects = Vec::new();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let galley = ui.fonts_mut(|f| {
-                f.layout_no_wrap("ab\nxxFind".to_owned(), FontId::monospace(10.0), Color32::WHITE)
+                f.layout_no_wrap(
+                    "ab\nxxFind".to_owned(),
+                    FontId::monospace(10.0),
+                    Color32::WHITE,
+                )
             });
             let origin = pos2(100.0, 50.0);
             rects = galley_matches(&galley, origin, "find", Rect::EVERYTHING);

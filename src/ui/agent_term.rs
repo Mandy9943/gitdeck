@@ -560,7 +560,8 @@ fn wheel_bytes(screen: &vt100::Screen, notches: i32, (row, col): Cell) -> Vec<u8
     let mut out = Vec::new();
     if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None {
         let key = if up { Key::ArrowUp } else { Key::ArrowDown };
-        let arrow = key_bytes(key, Modifiers::NONE, screen.application_cursor()).unwrap_or_default();
+        let arrow =
+            key_bytes(key, Modifiers::NONE, screen.application_cursor()).unwrap_or_default();
         for _ in 0..notches.unsigned_abs() * LINES_PER_NOTCH as u32 {
             out.extend(&arrow);
         }
@@ -737,11 +738,17 @@ mod tests {
     #[test]
     fn the_wheel_reaches_a_fullscreen_program_in_the_form_it_asked_for() {
         let plain = screen_after("");
-        assert!(!wheel_goes_to_program(plain.screen()), "a plain screen scrolls its history");
+        assert!(
+            !wheel_goes_to_program(plain.screen()),
+            "a plain screen scrolls its history"
+        );
 
         let sgr = screen_after("\x1b[?1049h\x1b[?1003h\x1b[?1006h");
         assert!(wheel_goes_to_program(sgr.screen()));
-        assert_eq!(wheel_bytes(sgr.screen(), 2, (4, 9)), b"\x1b[<64;10;5M\x1b[<64;10;5M");
+        assert_eq!(
+            wheel_bytes(sgr.screen(), 2, (4, 9)),
+            b"\x1b[<64;10;5M\x1b[<64;10;5M"
+        );
         assert_eq!(wheel_bytes(sgr.screen(), -1, (0, 0)), b"\x1b[<65;1;1M");
 
         let x10 = screen_after("\x1b[?1000h");
@@ -749,7 +756,10 @@ mod tests {
 
         let pager = screen_after("\x1b[?1049h\x1b[?1h");
         assert!(wheel_goes_to_program(pager.screen()));
-        assert_eq!(wheel_bytes(pager.screen(), -1, (0, 0)), b"\x1bOB\x1bOB\x1bOB");
+        assert_eq!(
+            wheel_bytes(pager.screen(), -1, (0, 0)),
+            b"\x1bOB\x1bOB\x1bOB"
+        );
     }
 
     #[test]

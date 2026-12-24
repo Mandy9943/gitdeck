@@ -1,5 +1,5 @@
-use gitdeck::herdr::model::AgentState;
 use egui::{Color32, CornerRadius, Margin, Stroke, Visuals};
+use gitdeck::herdr::model::AgentState;
 
 use crate::git::{ChangeKind, RefKind};
 

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use similar::{ChangeTag, DiffOp, InlineChangeOptions, TextDiff};
 
 use super::runner::run_git_read;
-use crate::media;
 use super::{
     DiffDocument, DiffLineKind, DiffRow, DiffSideLine, DiffSource, InlineRow, InlineSpan,
     resolve_repo_path,
 };
+use crate::media;
 
 pub const MAX_AUTO_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const BINARY_PROBE_BYTES: usize = 8192;
@@ -177,7 +177,9 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         DiffSource::Unstaged { path } | DiffSource::WorkingFile { path } => {
             let left = match read_git_object_optional(repo, &format!(":0:{path}"))? {
                 Some(b) => b,
-                None => read_git_object_optional(repo, &format!("HEAD:{path}"))?.unwrap_or_default(),
+                None => {
+                    read_git_object_optional(repo, &format!("HEAD:{path}"))?.unwrap_or_default()
+                }
             };
             let right = read_working_file_optional(repo, path)?;
             (left, right)
@@ -186,8 +188,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
             let old_path = orig_path.as_deref().unwrap_or(path.as_str());
             let left =
                 read_git_object_optional(repo, &format!("HEAD:{old_path}"))?.unwrap_or_default();
-            let right =
-                read_git_object_optional(repo, &format!(":0:{path}"))?.unwrap_or_default();
+            let right = read_git_object_optional(repo, &format!(":0:{path}"))?.unwrap_or_default();
             (left, right)
         }
         DiffSource::Untracked { path } => {
@@ -207,10 +208,8 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         } => {
             let old_path = orig_path.as_deref().unwrap_or(path.as_str());
             let left = match parent_hash {
-                Some(parent) => {
-                    read_git_object_optional(repo, &format!("{parent}:{old_path}"))?
-                        .unwrap_or_default()
-                }
+                Some(parent) => read_git_object_optional(repo, &format!("{parent}:{old_path}"))?
+                    .unwrap_or_default(),
                 None => Vec::new(),
             };
             let right =
@@ -385,9 +384,8 @@ pub fn build_diff_document(
                 for offset in 0..len {
                     let old_ln = old_index + offset + 1;
                     let new_ln = new_index + offset + 1;
-                    let text = strip_line_ending(
-                        diff.old_slice(old_index + offset).unwrap_or_default(),
-                    );
+                    let text =
+                        strip_line_ending(diff.old_slice(old_index + offset).unwrap_or_default());
                     let span = InlineSpan {
                         text,
                         emphasized: false,
@@ -413,9 +411,7 @@ pub fn build_diff_document(
                 }
             }
             DiffOp::Delete {
-                old_index,
-                old_len,
-                ..
+                old_index, old_len, ..
             } => {
                 if !in_hunk {
                     hunk_starts.push(rows.len());
@@ -424,9 +420,8 @@ pub fn build_diff_document(
                 }
                 for offset in 0..old_len {
                     let old_ln = old_index + offset + 1;
-                    let text = strip_line_ending(
-                        diff.old_slice(old_index + offset).unwrap_or_default(),
-                    );
+                    let text =
+                        strip_line_ending(diff.old_slice(old_index + offset).unwrap_or_default());
                     let span = InlineSpan {
                         text,
                         emphasized: false,
@@ -449,9 +444,7 @@ pub fn build_diff_document(
                 }
             }
             DiffOp::Insert {
-                new_index,
-                new_len,
-                ..
+                new_index, new_len, ..
             } => {
                 if !in_hunk {
                     hunk_starts.push(rows.len());
@@ -460,9 +453,8 @@ pub fn build_diff_document(
                 }
                 for offset in 0..new_len {
                     let new_ln = new_index + offset + 1;
-                    let text = strip_line_ending(
-                        diff.new_slice(new_index + offset).unwrap_or_default(),
-                    );
+                    let text =
+                        strip_line_ending(diff.new_slice(new_index + offset).unwrap_or_default());
                     let span = InlineSpan {
                         text,
                         emphasized: false,
@@ -610,7 +602,12 @@ mod tests {
             vec!["config", "user.email", "test@local"],
             vec!["config", "commit.gpgsign", "false"],
         ] {
-            let out = Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .output()
+                .unwrap();
             assert!(out.status.success());
         }
         dir

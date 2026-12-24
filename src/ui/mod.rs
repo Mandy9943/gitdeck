@@ -21,18 +21,21 @@ use std::time::Instant;
 
 use egui::{Color32, Galley, RichText, Ui};
 
-use crate::ui::agent_view::AgentTabState;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, DiffDocument, DiffSource, FileChange, RepoEntry,
     worktree::{DirEntry, TreeRoot},
 };
 use crate::highlight;
 use crate::theme;
+use crate::ui::agent_view::AgentTabState;
 use crate::ui::image_view::ImageTabState;
 use crate::worker::{GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(10.5).strong().color(theme::TEXT_MUTED)
+    RichText::new(text)
+        .size(10.5)
+        .strong()
+        .color(theme::TEXT_MUTED)
 }
 
 /// A row of labels that opens or acts on something: clicks and right-clicks
@@ -348,7 +351,11 @@ pub fn file_location_menu(
     commands: &mut Vec<UiCommand>,
 ) {
     let items = [
-        ("Reveal in File Manager", true, OpenTarget::RevealInFileManager),
+        (
+            "Reveal in File Manager",
+            true,
+            OpenTarget::RevealInFileManager,
+        ),
         ("Open with Default App", can_open, OpenTarget::DefaultApp),
     ];
     for (label, enabled, target) in items {
@@ -632,6 +639,9 @@ mod row_tests {
         frame(&ctx, vec![Event::PointerMoved(at)], &mut row, &mut text);
         frame(&ctx, vec![press(true)], &mut row, &mut text);
         frame(&ctx, vec![press(false)], &mut row, &mut text);
-        assert!(row.expect("row drawn").clicked(), "clicking the name must open it");
+        assert!(
+            row.expect("row drawn").clicked(),
+            "clicking the name must open it"
+        );
     }
 }

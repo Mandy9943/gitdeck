@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, Ui, Vec2,
+    pos2, vec2,
+};
 
 use crate::theme;
 
@@ -42,13 +45,22 @@ pub fn paint_file_icon_in(painter: &egui::Painter, rect: Rect, path: &str) {
         return;
     }
 
-    if file_name == "dockerfile" || file_name.starts_with("dockerfile.") || file_name == "containerfile" {
+    if file_name == "dockerfile"
+        || file_name.starts_with("dockerfile.")
+        || file_name == "containerfile"
+    {
         paint_container_icon(painter, rect, Color32::from_rgb(0x24, 0x96, 0xED));
         return;
     }
 
     if file_name.starts_with(".env") {
-        paint_badge(painter, rect, Color32::from_rgb(0xE6, 0xB4, 0x22), "ENV", Color32::from_rgb(0x1E, 0x1E, 0x1E));
+        paint_badge(
+            painter,
+            rect,
+            Color32::from_rgb(0xE6, 0xB4, 0x22),
+            "ENV",
+            Color32::from_rgb(0x1E, 0x1E, 0x1E),
+        );
         return;
     }
 
@@ -57,14 +69,23 @@ pub fn paint_file_icon_in(painter: &egui::Painter, rect: Rect, path: &str) {
         return;
     }
 
-    if file_name.ends_with(".lock") || file_name == "pnpm-lock.yaml" || file_name == "package-lock.json" {
+    if file_name.ends_with(".lock")
+        || file_name == "pnpm-lock.yaml"
+        || file_name == "package-lock.json"
+    {
         paint_lock_icon(painter, rect, Color32::from_rgb(0xC5, 0x9B, 0x6D));
         return;
     }
 
     match ext.as_str() {
         "ts" | "mts" | "cts" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x31, 0x78, 0xC6), "TS", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x31, 0x78, 0xC6),
+                "TS",
+                Color32::WHITE,
+            );
         }
         "tsx" => {
             paint_react_icon(painter, rect, Color32::from_rgb(0x4E, 0xC9, 0xE6));
@@ -73,43 +94,109 @@ pub fn paint_file_icon_in(painter: &egui::Painter, rect: Rect, path: &str) {
             paint_react_icon(painter, rect, Color32::from_rgb(0xF1, 0xE0, 0x5A));
         }
         "js" | "mjs" | "cjs" => {
-            paint_badge(painter, rect, Color32::from_rgb(0xF0, 0xDB, 0x4F), "JS", Color32::from_rgb(0x1E, 0x1E, 0x1E));
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0xF0, 0xDB, 0x4F),
+                "JS",
+                Color32::from_rgb(0x1E, 0x1E, 0x1E),
+            );
         }
         "rs" => {
-            paint_badge(painter, rect, Color32::from_rgb(0xCE, 0x6E, 0x45), "RS", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0xCE, 0x6E, 0x45),
+                "RS",
+                Color32::WHITE,
+            );
         }
         "py" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x37, 0x76, 0xAB), "PY", Color32::from_rgb(0xFF, 0xD4, 0x3B));
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x37, 0x76, 0xAB),
+                "PY",
+                Color32::from_rgb(0xFF, 0xD4, 0x3B),
+            );
         }
         "go" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x00, 0xAD, 0xD8), "GO", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x00, 0xAD, 0xD8),
+                "GO",
+                Color32::WHITE,
+            );
         }
         "json" | "jsonc" => {
             paint_braces_icon(painter, rect, Color32::from_rgb(0xCB, 0xCB, 0x41));
         }
         "yaml" | "yml" => {
-            paint_badge(painter, rect, Color32::from_rgb(0xA0, 0x74, 0xC4), "YM", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0xA0, 0x74, 0xC4),
+                "YM",
+                Color32::WHITE,
+            );
         }
         "toml" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x9C, 0x42, 0x21), "TM", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x9C, 0x42, 0x21),
+                "TM",
+                Color32::WHITE,
+            );
         }
         "md" | "mdx" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x42, 0xA5, 0xF5), "MD", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x42, 0xA5, 0xF5),
+                "MD",
+                Color32::WHITE,
+            );
         }
         "sql" => {
             paint_db_icon(painter, rect, Color32::from_rgb(0xE3, 0x8C, 0x2D));
         }
         "html" | "htm" => {
-            paint_badge(painter, rect, Color32::from_rgb(0xE3, 0x4C, 0x26), "<>", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0xE3, 0x4C, 0x26),
+                "<>",
+                Color32::WHITE,
+            );
         }
         "css" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x26, 0x4D, 0xE4), "#", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x26, 0x4D, 0xE4),
+                "#",
+                Color32::WHITE,
+            );
         }
         "scss" | "sass" => {
-            paint_badge(painter, rect, Color32::from_rgb(0xCD, 0x67, 0x99), "SC", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0xCD, 0x67, 0x99),
+                "SC",
+                Color32::WHITE,
+            );
         }
         "sh" | "bash" | "zsh" => {
-            paint_badge(painter, rect, Color32::from_rgb(0x4E, 0x9A, 0x06), ">_", Color32::WHITE);
+            paint_badge(
+                painter,
+                rect,
+                Color32::from_rgb(0x4E, 0x9A, 0x06),
+                ">_",
+                Color32::WHITE,
+            );
         }
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" => {
             paint_image_icon(painter, rect, Color32::from_rgb(0xB2, 0x6B, 0xE6));
@@ -146,12 +233,48 @@ fn paint_braces_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
 fn paint_beaker_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let c = rect.center();
     let s = Stroke::new(1.3, color);
-    painter.line_segment([pos2(c.x - 2.5, rect.top() + 2.5), pos2(c.x + 2.5, rect.top() + 2.5)], s);
-    painter.line_segment([pos2(c.x - 1.5, rect.top() + 2.5), pos2(c.x - 1.5, c.y - 1.0)], s);
-    painter.line_segment([pos2(c.x + 1.5, rect.top() + 2.5), pos2(c.x + 1.5, c.y - 1.0)], s);
-    painter.line_segment([pos2(c.x - 1.5, c.y - 1.0), pos2(c.x - 4.5, rect.bottom() - 2.5)], s);
-    painter.line_segment([pos2(c.x + 1.5, c.y - 1.0), pos2(c.x + 4.5, rect.bottom() - 2.5)], s);
-    painter.line_segment([pos2(c.x - 4.5, rect.bottom() - 2.5), pos2(c.x + 4.5, rect.bottom() - 2.5)], s);
+    painter.line_segment(
+        [
+            pos2(c.x - 2.5, rect.top() + 2.5),
+            pos2(c.x + 2.5, rect.top() + 2.5),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x - 1.5, rect.top() + 2.5),
+            pos2(c.x - 1.5, c.y - 1.0),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x + 1.5, rect.top() + 2.5),
+            pos2(c.x + 1.5, c.y - 1.0),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x - 1.5, c.y - 1.0),
+            pos2(c.x - 4.5, rect.bottom() - 2.5),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x + 1.5, c.y - 1.0),
+            pos2(c.x + 4.5, rect.bottom() - 2.5),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(c.x - 4.5, rect.bottom() - 2.5),
+            pos2(c.x + 4.5, rect.bottom() - 2.5),
+        ],
+        s,
+    );
 }
 
 fn paint_react_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -165,13 +288,30 @@ fn paint_db_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let r = rect.shrink2(vec2(3.0, 2.5));
     let s = Stroke::new(1.25, color);
     painter.rect_stroke(r, CornerRadius::same(3), s, egui::StrokeKind::Middle);
-    painter.line_segment([pos2(r.left(), r.top() + 3.5), pos2(r.right(), r.top() + 3.5)], s);
-    painter.line_segment([pos2(r.left(), r.center().y + 1.0), pos2(r.right(), r.center().y + 1.0)], s);
+    painter.line_segment(
+        [
+            pos2(r.left(), r.top() + 3.5),
+            pos2(r.right(), r.top() + 3.5),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(r.left(), r.center().y + 1.0),
+            pos2(r.right(), r.center().y + 1.0),
+        ],
+        s,
+    );
 }
 
 fn paint_container_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let base = rect.shrink(2.5);
-    painter.rect_stroke(base, CornerRadius::same(1), Stroke::new(1.2, color), egui::StrokeKind::Middle);
+    painter.rect_stroke(
+        base,
+        CornerRadius::same(1),
+        Stroke::new(1.2, color),
+        egui::StrokeKind::Middle,
+    );
     let inner = Rect::from_min_size(pos2(base.left() + 2.0, base.top() + 2.0), vec2(3.0, 3.0));
     painter.rect_filled(inner, 0.0, color);
     let inner2 = inner.translate(vec2(4.5, 0.0));
@@ -200,26 +340,62 @@ fn paint_lock_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
 
 fn paint_image_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let r = rect.shrink(2.5);
-    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.2, color), egui::StrokeKind::Middle);
+    painter.rect_stroke(
+        r,
+        CornerRadius::same(2),
+        Stroke::new(1.2, color),
+        egui::StrokeKind::Middle,
+    );
     painter.circle_filled(pos2(r.left() + 3.2, r.top() + 3.2), 1.3, color);
     let s = Stroke::new(1.2, color);
-    painter.line_segment([pos2(r.left() + 1.5, r.bottom() - 2.0), pos2(r.center().x, r.center().y + 1.0)], s);
-    painter.line_segment([pos2(r.center().x, r.center().y + 1.0), pos2(r.right() - 1.5, r.bottom() - 2.0)], s);
+    painter.line_segment(
+        [
+            pos2(r.left() + 1.5, r.bottom() - 2.0),
+            pos2(r.center().x, r.center().y + 1.0),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(r.center().x, r.center().y + 1.0),
+            pos2(r.right() - 1.5, r.bottom() - 2.0),
+        ],
+        s,
+    );
 }
 
 fn paint_doc_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let r = rect.shrink2(vec2(3.5, 2.0));
     let s = Stroke::new(1.2, color);
     painter.rect_stroke(r, CornerRadius::same(1), s, egui::StrokeKind::Middle);
-    painter.line_segment([pos2(r.left() + 2.0, r.top() + 3.5), pos2(r.right() - 2.0, r.top() + 3.5)], s);
-    painter.line_segment([pos2(r.left() + 2.0, r.top() + 6.5), pos2(r.right() - 2.5, r.top() + 6.5)], s);
+    painter.line_segment(
+        [
+            pos2(r.left() + 2.0, r.top() + 3.5),
+            pos2(r.right() - 2.0, r.top() + 3.5),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            pos2(r.left() + 2.0, r.top() + 6.5),
+            pos2(r.right() - 2.5, r.top() + 6.5),
+        ],
+        s,
+    );
 }
 
-pub fn glyph_button(ui: &mut Ui, glyph: Glyph, size: Vec2, color: Color32, tooltip: &str) -> Response {
+pub fn glyph_button(
+    ui: &mut Ui,
+    glyph: Glyph,
+    size: Vec2,
+    color: Color32,
+    tooltip: &str,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         if response.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(3), theme::BG_HOVER);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(3), theme::BG_HOVER);
         }
         let fg = if response.hovered() {
             theme::TEXT_BRIGHT
@@ -248,15 +424,39 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
         }
         Glyph::Discard => {
             let r = (rect.width().min(rect.height()) * 0.34).max(3.0);
-            painter.line_segment([pos2(c.x + r, c.y + r * 0.5), pos2(c.x + r, c.y - r * 0.4)], s);
-            painter.line_segment([pos2(c.x + r, c.y - r * 0.4), pos2(c.x - r * 0.7, c.y - r * 0.4)], s);
-            painter.line_segment([pos2(c.x - r * 0.7, c.y - r * 0.4), pos2(c.x - r * 0.1, c.y - r)], s);
-            painter.line_segment([pos2(c.x - r * 0.7, c.y - r * 0.4), pos2(c.x - r * 0.1, c.y + r * 0.25)], s);
+            painter.line_segment(
+                [pos2(c.x + r, c.y + r * 0.5), pos2(c.x + r, c.y - r * 0.4)],
+                s,
+            );
+            painter.line_segment(
+                [
+                    pos2(c.x + r, c.y - r * 0.4),
+                    pos2(c.x - r * 0.7, c.y - r * 0.4),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    pos2(c.x - r * 0.7, c.y - r * 0.4),
+                    pos2(c.x - r * 0.1, c.y - r),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    pos2(c.x - r * 0.7, c.y - r * 0.4),
+                    pos2(c.x - r * 0.1, c.y + r * 0.25),
+                ],
+                s,
+            );
         }
         Glyph::Refresh => {
             let r = (rect.width().min(rect.height()) * 0.35).max(3.5);
             painter.circle_stroke(c, r, Stroke::new(1.3, color));
-            painter.line_segment([pos2(c.x + r * 0.6, c.y - r), pos2(c.x + r, c.y - r * 0.2)], s);
+            painter.line_segment(
+                [pos2(c.x + r * 0.6, c.y - r), pos2(c.x + r, c.y - r * 0.2)],
+                s,
+            );
         }
         Glyph::Edit => {
             let p1 = pos2(rect.left() + 1.5, rect.bottom() - 1.5);
@@ -266,8 +466,14 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
         }
         Glyph::Close => {
             let half = (rect.width().min(rect.height()) * 0.32).max(2.5);
-            painter.line_segment([pos2(c.x - half, c.y - half), pos2(c.x + half, c.y + half)], s);
-            painter.line_segment([pos2(c.x - half, c.y + half), pos2(c.x + half, c.y - half)], s);
+            painter.line_segment(
+                [pos2(c.x - half, c.y - half), pos2(c.x + half, c.y + half)],
+                s,
+            );
+            painter.line_segment(
+                [pos2(c.x - half, c.y + half), pos2(c.x + half, c.y - half)],
+                s,
+            );
         }
         Glyph::ChevronRight => {
             painter.line_segment([pos2(c.x - 2.0, c.y - 3.5), pos2(c.x + 2.0, c.y)], s);
@@ -293,7 +499,11 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
         Glyph::Terminal => {
             let h = (rect.height() * 0.3).max(3.0);
             let left = c.x - rect.width() * 0.42;
-            let chevron = vec![pos2(left, c.y - h), pos2(left + h, c.y), pos2(left, c.y + h)];
+            let chevron = vec![
+                pos2(left, c.y - h),
+                pos2(left + h, c.y),
+                pos2(left, c.y + h),
+            ];
             painter.line(chevron, s);
             let bottom = c.y + h;
             painter.line_segment([pos2(c.x + 0.5, bottom), pos2(c.x + h * 1.8, bottom)], s);

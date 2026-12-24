@@ -1,4 +1,6 @@
-use egui::{CornerRadius, FontId, Frame, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui};
+use egui::{
+    CornerRadius, FontId, Frame, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui,
+};
 
 use crate::theme;
 use crate::ui::search_highlight;
@@ -37,12 +39,16 @@ pub fn show_editor_view(
                 let save_btn = ui.add_enabled(
                     editor.dirty,
                     egui::Button::new(
-                        RichText::new(if editor.dirty { "Save (Ctrl+S)" } else { "Saved" })
-                            .color(if editor.dirty {
-                                theme::ON_ACCENT
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
+                        RichText::new(if editor.dirty {
+                            "Save (Ctrl+S)"
+                        } else {
+                            "Saved"
+                        })
+                        .color(if editor.dirty {
+                            theme::ON_ACCENT
+                        } else {
+                            theme::TEXT_MUTED
+                        }),
                     )
                     .fill(if editor.dirty {
                         theme::ACCENT
@@ -83,63 +89,63 @@ pub fn show_editor_view(
                 scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));
             }
             let output = scroll.show(ui, |ui| {
-                    let origin = ui.max_rect().top();
-                    let text_changed = ui
-                        .horizontal_top(|ui| {
-                            Frame::NONE
-                                .fill(theme::BG_DARKEST)
-                                .corner_radius(CornerRadius::ZERO)
-                                .inner_margin(Margin::symmetric(8, 2))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&editor.gutter)
-                                                .font(FontId::monospace(font_size))
-                                                .color(theme::TEXT_MUTED),
-                                        )
-                                        .selectable(false),
-                                    );
-                                });
+                let origin = ui.max_rect().top();
+                let text_changed = ui
+                    .horizontal_top(|ui| {
+                        Frame::NONE
+                            .fill(theme::BG_DARKEST)
+                            .corner_radius(CornerRadius::ZERO)
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&editor.gutter)
+                                            .font(FontId::monospace(font_size))
+                                            .color(theme::TEXT_MUTED),
+                                    )
+                                    .selectable(false),
+                                );
+                            });
 
-                            let avail_w = ui.available_width().max(300.0);
-                            let cache = &mut editor.cache;
-                            let text_buf = &mut editor.text;
-                            let mut layouter =
-                                |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap_width: f32| {
-                                    cache.layout_cached(ui, &file_path, buf.as_str(), font_size)
-                                };
+                        let avail_w = ui.available_width().max(300.0);
+                        let cache = &mut editor.cache;
+                        let text_buf = &mut editor.text;
+                        let mut layouter =
+                            |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap_width: f32| {
+                                cache.layout_cached(ui, &file_path, buf.as_str(), font_size)
+                            };
 
-                            let slot = search_highlight::begin(ui);
-                            let resp = ui.add_sized(
-                                [avail_w, ui.available_height().max(360.0)],
-                                TextEdit::multiline(text_buf)
-                                    .font(FontId::monospace(font_size))
-                                    .code_editor()
-                                    .desired_width(f32::INFINITY)
-                                    .margin(Margin::symmetric(6, 2))
-                                    .frame(Frame::NONE)
-                                    .layouter(&mut layouter),
-                            );
-                            let found = search_highlight::follow_current(
-                                ui,
-                                slot,
-                                &needle,
-                                origin,
-                                target_y,
-                                jump.is_some(),
-                            );
-                            if !found {
-                                *retry = fresh_jump;
-                            }
-                            resp.changed()
-                        })
-                        .inner;
+                        let slot = search_highlight::begin(ui);
+                        let resp = ui.add_sized(
+                            [avail_w, ui.available_height().max(360.0)],
+                            TextEdit::multiline(text_buf)
+                                .font(FontId::monospace(font_size))
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(6, 2))
+                                .frame(Frame::NONE)
+                                .layouter(&mut layouter),
+                        );
+                        let found = search_highlight::follow_current(
+                            ui,
+                            slot,
+                            &needle,
+                            origin,
+                            target_y,
+                            jump.is_some(),
+                        );
+                        if !found {
+                            *retry = fresh_jump;
+                        }
+                        resp.changed()
+                    })
+                    .inner;
 
-                    if text_changed {
-                        editor.dirty = editor.text != editor.saved_text;
-                        editor.rebuild_gutter();
-                    }
-                });
+                if text_changed {
+                    editor.dirty = editor.text != editor.saved_text;
+                    editor.rebuild_gutter();
+                }
+            });
             *content_h = output.content_size.y;
         });
 }

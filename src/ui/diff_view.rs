@@ -1,18 +1,20 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Painter, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin,
+    Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, pos2, vec2,
 };
 
 use gitdeck::herdr::model::Terminal;
 
-use crate::git::{ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow};
+use crate::git::{
+    ChangeKind, DiffLineKind, DiffRow, DiffSideLine, DiffSource, FileChange, InlineRow,
+};
 use crate::highlight;
 use crate::theme;
+use crate::ui::agent_view;
 use crate::ui::editor_view;
+use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
 use crate::ui::search_highlight;
-use crate::ui::icons::{self, Glyph};
-use crate::ui::agent_view;
 use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
 use crate::worker::{GitActionKind, OpenTarget};
 
@@ -28,7 +30,9 @@ pub fn show_central_area(
     herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
-    let central_frame = Frame::NONE.fill(theme::BG_EDITOR).inner_margin(Margin::ZERO);
+    let central_frame = Frame::NONE
+        .fill(theme::BG_EDITOR)
+        .inner_margin(Margin::ZERO);
     egui::CentralPanel::default()
         .frame(central_frame)
         .show(ui, |ui| {
@@ -73,7 +77,11 @@ pub fn show_central_area(
             if let Some(err) = &tab.error {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("Failed to load diff").strong().color(theme::STATUS_ERROR));
+                        ui.label(
+                            RichText::new("Failed to load diff")
+                                .strong()
+                                .color(theme::STATUS_ERROR),
+                        );
                         ui.add_space(4.0);
                         ui.label(RichText::new(err).small().color(theme::TEXT_MUTED));
                     });
@@ -152,12 +160,19 @@ pub fn show_central_area(
 
             if doc.rows.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("File is empty or has no textual differences.").color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("File is empty or has no textual differences.")
+                            .color(theme::TEXT_MUTED),
+                    );
                 });
                 return;
             }
 
-            let search_query = if tab.search_open { tab.search_query.as_str() } else { "" };
+            let search_query = if tab.search_open {
+                tab.search_query.as_str()
+            } else {
+                ""
+            };
             let current_match = tab
                 .search_open
                 .then(|| tab.search_matches.get(tab.search_idx).copied())
@@ -196,7 +211,12 @@ fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiC
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(24.0);
-            ui.label(RichText::new("GitDeck").size(24.0).strong().color(theme::TEXT_BRIGHT));
+            ui.label(
+                RichText::new("GitDeck")
+                    .size(24.0)
+                    .strong()
+                    .color(theme::TEXT_BRIGHT),
+            );
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Lightweight multi-repository Git review & quick editor")
@@ -229,9 +249,11 @@ fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiC
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Click any file under Changes or a commit under History to inspect diffs.")
-                        .small()
-                        .color(theme::TEXT_MUTED),
+                    RichText::new(
+                        "Click any file under Changes or a commit under History to inspect diffs.",
+                    )
+                    .small()
+                    .color(theme::TEXT_MUTED),
                 );
             }
 
@@ -254,7 +276,11 @@ fn show_shortcuts_card(ui: &mut Ui) {
             .inner_margin(Margin::symmetric(20, 14))
             .show(ui, |ui| {
                 ui.set_width(width - 40.0);
-                ui.label(RichText::new("Shortcuts").strong().color(theme::TEXT_BRIGHT));
+                ui.label(
+                    RichText::new("Shortcuts")
+                        .strong()
+                        .color(theme::TEXT_BRIGHT),
+                );
                 ui.add_space(8.0);
                 for (key, desc) in [
                     ("Ctrl+R", "Refresh all repositories"),
@@ -263,14 +289,22 @@ fn show_shortcuts_card(ui: &mut Ui) {
                     ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
                     ("Ctrl+Enter", "Commit staged changes"),
                     ("Ctrl+W", "Close active tab"),
-                    ("Ctrl+Shift+W", "Close all tabs (right-click a tab for more)"),
+                    (
+                        "Ctrl+Shift+W",
+                        "Close all tabs (right-click a tab for more)",
+                    ),
                     ("Ctrl+H", "Show or hide the History panel"),
                     ("Ctrl+Shift+T", "New terminal in the active repository"),
-                    ("Right-click", "Actions on containers, compose projects and images"),
+                    (
+                        "Right-click",
+                        "Actions on containers, compose projects and images",
+                    ),
                 ] {
                     ui.horizontal(|ui| {
-                        let key_text =
-                            RichText::new(key).monospace().small().color(theme::STATUS_MODIFIED);
+                        let key_text = RichText::new(key)
+                            .monospace()
+                            .small()
+                            .color(theme::STATUS_MODIFIED);
                         ui.allocate_ui_with_layout(
                             egui::vec2(KEY_WIDTH, 18.0),
                             egui::Layout::left_to_right(egui::Align::Center),
@@ -325,19 +359,20 @@ fn show_tab_bar(
                                         } else {
                                             tab.title.clone()
                                         };
-                                        let label_resp = ui.add(
-                                            Label::new(
-                                                RichText::new(label_text)
-                                                    .size(12.0)
-                                                    .color(if is_active {
-                                                        theme::TEXT_BRIGHT
-                                                    } else {
-                                                        theme::TEXT_PRIMARY
-                                                    }),
+                                        let label_resp = ui
+                                            .add(
+                                                Label::new(
+                                                    RichText::new(label_text).size(12.0).color(
+                                                        if is_active {
+                                                            theme::TEXT_BRIGHT
+                                                        } else {
+                                                            theme::TEXT_PRIMARY
+                                                        },
+                                                    ),
+                                                )
+                                                .sense(Sense::click()),
                                             )
-                                            .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand);
+                                            .on_hover_cursor(CursorIcon::PointingHand);
                                         if label_resp.clicked() {
                                             commands.push(UiCommand::SelectTab(idx));
                                         }
@@ -387,15 +422,30 @@ fn tab_context_menu(
 ) {
     let items = [
         ("Close", "Ctrl+W", true, UiCommand::CloseTab(idx)),
-        ("Close Others", "", tab_count > 1, UiCommand::CloseTabs(TabScope::Others(idx))),
+        (
+            "Close Others",
+            "",
+            tab_count > 1,
+            UiCommand::CloseTabs(TabScope::Others(idx)),
+        ),
         (
             "Close to the Right",
             "",
             idx + 1 < tab_count,
             UiCommand::CloseTabs(TabScope::ToTheRight(idx)),
         ),
-        ("Close Saved", "", true, UiCommand::CloseTabs(TabScope::Saved)),
-        ("Close All", "Ctrl+Shift+W", true, UiCommand::CloseTabs(TabScope::All)),
+        (
+            "Close Saved",
+            "",
+            true,
+            UiCommand::CloseTabs(TabScope::Saved),
+        ),
+        (
+            "Close All",
+            "Ctrl+Shift+W",
+            true,
+            UiCommand::CloseTabs(TabScope::All),
+        ),
     ];
     for (label, shortcut, enabled, command) in items {
         let button = egui::Button::new(label).shortcut_text(shortcut);
@@ -442,8 +492,8 @@ fn show_tab_subheader(
                         tab.repo_name,
                         tab.source.file_path().replace('/', " / ")
                     ))
-                        .small()
-                        .color(theme::TEXT_PRIMARY),
+                    .small()
+                    .color(theme::TEXT_PRIMARY),
                 );
                 ui.label(
                     RichText::new(format!("({})", tab.subtitle))
@@ -472,7 +522,11 @@ fn show_tab_subheader(
                         DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
                             let is_untracked = matches!(tab.source, DiffSource::Untracked { .. });
                             if ui
-                                .button(RichText::new("Discard").small().color(theme::STATUS_DELETED))
+                                .button(
+                                    RichText::new("Discard")
+                                        .small()
+                                        .color(theme::STATUS_DELETED),
+                                )
                                 .clicked()
                             {
                                 commands.push(UiCommand::RequestDiscard {
@@ -526,7 +580,10 @@ fn show_tab_subheader(
                     }
                     if tab.editor.is_some() {
                         if ui
-                            .selectable_label(tab.mode == TabMode::Edit, RichText::new("Edit").small())
+                            .selectable_label(
+                                tab.mode == TabMode::Edit,
+                                RichText::new("Edit").small(),
+                            )
                             .clicked()
                         {
                             tab.mode = TabMode::Edit;
@@ -597,9 +654,7 @@ fn show_tab_subheader(
                                 tab.step_hunk(split_diff, false);
                             }
                         }
-                    } else if tab.is_dirty()
-                        && ui.button(RichText::new("Save").small()).clicked()
-                    {
+                    } else if tab.is_dirty() && ui.button(RichText::new("Save").small()).clicked() {
                         commands.push(UiCommand::SaveTab(idx));
                     }
                 });
@@ -638,40 +693,39 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
     }
 
     let output = scroll.show(ui, |ui| {
-            let origin = ui.max_rect().top();
-            let slot = search_highlight::begin(ui);
-            Frame::NONE
-                .inner_margin(Margin::symmetric(24, 16))
-                .show(ui, |ui| {
-                    let style = ui.style_mut();
-                    style.url_in_tooltip = true;
-                    // The app theme paints all text one color; Markdown needs bold and
-                    // links to stand out (the default font has no bold face).
-                    style.visuals.override_text_color = None;
-                    style.visuals.hyperlink_color = theme::ACCENT;
-                    style.visuals.widgets.active.fg_stroke.color = Color32::WHITE;
-                    for (text_style, size) in [
-                        (TextStyle::Body, font_size + 1.0),
-                        (TextStyle::Monospace, font_size),
-                        (TextStyle::Small, font_size - 2.0),
-                    ] {
-                        if let Some(font) = style.text_styles.get_mut(&text_style) {
-                            font.size = size;
-                        }
+        let origin = ui.max_rect().top();
+        let slot = search_highlight::begin(ui);
+        Frame::NONE
+            .inner_margin(Margin::symmetric(24, 16))
+            .show(ui, |ui| {
+                let style = ui.style_mut();
+                style.url_in_tooltip = true;
+                // The app theme paints all text one color; Markdown needs bold and
+                // links to stand out (the default font has no bold face).
+                style.visuals.override_text_color = None;
+                style.visuals.hyperlink_color = theme::ACCENT;
+                style.visuals.widgets.active.fg_stroke.color = Color32::WHITE;
+                for (text_style, size) in [
+                    (TextStyle::Body, font_size + 1.0),
+                    (TextStyle::Monospace, font_size),
+                    (TextStyle::Small, font_size - 2.0),
+                ] {
+                    if let Some(font) = style.text_styles.get_mut(&text_style) {
+                        font.size = size;
                     }
-                    ui.set_max_width(ui.available_width().min(900.0));
-                    egui_commonmark::CommonMarkViewer::new()
-                        .default_implicit_uri_scheme(file_dir)
-                        .max_image_width(Some(860))
-                        .show(ui, cache, text);
-                });
-            if !search_highlight::follow_current(ui, slot, &needle, origin, target_y, jump.is_some()) {
-                *retry = fresh_jump;
-            }
-        });
+                }
+                ui.set_max_width(ui.available_width().min(900.0));
+                egui_commonmark::CommonMarkViewer::new()
+                    .default_implicit_uri_scheme(file_dir)
+                    .max_image_width(Some(860))
+                    .show(ui, cache, text);
+            });
+        if !search_highlight::follow_current(ui, slot, &needle, origin, target_y, jump.is_some()) {
+            *retry = fresh_jump;
+        }
+    });
     tab.search_content_h = output.content_size.y;
 }
-
 
 fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab, split_diff: bool) {
     Frame::NONE
@@ -868,7 +922,10 @@ fn show_split_diff(
             );
 
             ui.painter().line_segment(
-                [pos2(divider_x + 1.0, rect.top()), pos2(divider_x + 1.0, rect.bottom())],
+                [
+                    pos2(divider_x + 1.0, rect.top()),
+                    pos2(divider_x + 1.0, rect.bottom()),
+                ],
                 Stroke::new(1.0, theme::BORDER),
             );
 
@@ -889,7 +946,12 @@ fn show_split_diff(
                     .right
                     .as_ref()
                     .or(row.left.as_ref())
-                    .map(|s| s.spans.iter().map(|sp| sp.text.as_str()).collect::<String>())
+                    .map(|s| {
+                        s.spans
+                            .iter()
+                            .map(|sp| sp.text.as_str())
+                            .collect::<String>()
+                    })
                     .unwrap_or_default();
                 ui.ctx().copy_text(text);
             }
@@ -918,8 +980,16 @@ fn paint_split_side(
 
     let (row_bg, gutter_accent, emph_bg) = match line.kind {
         DiffLineKind::Context => (theme::BG_EDITOR, None, Color32::TRANSPARENT),
-        DiffLineKind::Added => (theme::DIFF_ADD_BG, Some(theme::DIFF_GUTTER_ADD), theme::DIFF_ADD_WORD_BG),
-        DiffLineKind::Removed => (theme::DIFF_DEL_BG, Some(theme::DIFF_GUTTER_DEL), theme::DIFF_DEL_WORD_BG),
+        DiffLineKind::Added => (
+            theme::DIFF_ADD_BG,
+            Some(theme::DIFF_GUTTER_ADD),
+            theme::DIFF_ADD_WORD_BG,
+        ),
+        DiffLineKind::Removed => (
+            theme::DIFF_DEL_BG,
+            Some(theme::DIFF_GUTTER_DEL),
+            theme::DIFF_DEL_WORD_BG,
+        ),
     };
 
     let is_search_hit = !needle_lower.is_empty() && line_contains_ci(line, needle_lower);
@@ -970,7 +1040,10 @@ fn paint_split_side(
     let job = highlight::build_diff_line_job(hl_tokens, &line.spans, font_size, emph_bg);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let code_painter = painter.with_clip_rect(code_rect);
-    let text_pos = pos2(code_rect.left() - h_scroll, code_rect.center().y - galley.size().y * 0.5);
+    let text_pos = pos2(
+        code_rect.left() - h_scroll,
+        code_rect.center().y - galley.size().y * 0.5,
+    );
     let hits = search_highlight::galley_matches(&galley, text_pos, needle_lower, code_rect);
     search_highlight::paint_hits(&code_painter, &hits, is_current_row);
     code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
@@ -1098,7 +1171,10 @@ fn show_inline_diff(
             let job = highlight::build_diff_line_job(hl_tokens, &row.spans, font_size, emph_bg);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let code_painter = painter.with_clip_rect(code_rect);
-            let text_pos = pos2(code_rect.left() - *h_scroll, code_rect.center().y - galley.size().y * 0.5);
+            let text_pos = pos2(
+                code_rect.left() - *h_scroll,
+                code_rect.center().y - galley.size().y * 0.5,
+            );
             let hits = search_highlight::galley_matches(&galley, text_pos, &needle, code_rect);
             search_highlight::paint_hits(&code_painter, &hits, current_match == Some(idx));
             code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);

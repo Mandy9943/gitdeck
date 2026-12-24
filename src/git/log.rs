@@ -16,7 +16,14 @@ pub fn get_commit_log(
     let skip_arg = format!("--skip={skip}");
     let format_arg = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%cr%x1f%ci%x1f%D%x1f%s%x1e";
 
-    let mut args = vec!["log", "--topo-order", "--decorate=short", &limit_arg, &skip_arg, format_arg];
+    let mut args = vec![
+        "log",
+        "--topo-order",
+        "--decorate=short",
+        &limit_arg,
+        &skip_arg,
+        format_arg,
+    ];
     if all_branches {
         args.push("--all");
     }
@@ -223,13 +230,10 @@ pub fn assign_graph_lanes(commits: &mut [CommitNode]) {
             let col = lanes[primary].as_ref().map(|(_, c)| *c).unwrap_or(0);
             (primary, col, true)
         } else {
-            let free = lanes
-                .iter()
-                .position(Option::is_none)
-                .unwrap_or_else(|| {
-                    lanes.push(None);
-                    lanes.len() - 1
-                });
+            let free = lanes.iter().position(Option::is_none).unwrap_or_else(|| {
+                lanes.push(None);
+                lanes.len() - 1
+            });
             let col = next_color;
             next_color = next_color.wrapping_add(1);
             (free, col, false)
@@ -293,13 +297,10 @@ pub fn assign_graph_lanes(commits: &mut [CommitNode]) {
                         color_idx: col,
                     });
                 } else {
-                    let target_lane = lanes
-                        .iter()
-                        .position(Option::is_none)
-                        .unwrap_or_else(|| {
-                            lanes.push(None);
-                            lanes.len() - 1
-                        });
+                    let target_lane = lanes.iter().position(Option::is_none).unwrap_or_else(|| {
+                        lanes.push(None);
+                        lanes.len() - 1
+                    });
                     let col = next_color;
                     next_color = next_color.wrapping_add(1);
                     lanes[target_lane] = Some((parent_hash.clone(), col));
@@ -363,10 +364,12 @@ mod tests {
         assert_eq!(commits[2].lane, 0);
         // c_base sits in lane 0 and receives incoming merge from lane 1
         assert_eq!(commits[3].lane, 0);
-        assert!(commits[3]
-            .incoming_edges
-            .iter()
-            .any(|e| e.from_lane == 1 && e.to_lane == 0));
+        assert!(
+            commits[3]
+                .incoming_edges
+                .iter()
+                .any(|e| e.from_lane == 1 && e.to_lane == 0)
+        );
     }
 
     #[test]

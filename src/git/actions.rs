@@ -57,8 +57,9 @@ pub fn discard_file(repo: &Path, change: &FileChange) -> Result<String, String> 
         match fs::symlink_metadata(&full) {
             Ok(meta) => {
                 if !meta.file_type().is_symlink() && meta.is_dir() {
-                    fs::remove_dir_all(&full)
-                        .map_err(|e| format!("Failed to remove directory {}: {e}", full.display()))?;
+                    fs::remove_dir_all(&full).map_err(|e| {
+                        format!("Failed to remove directory {}: {e}", full.display())
+                    })?;
                 } else {
                     fs::remove_file(&full)
                         .map_err(|e| format!("Failed to remove file {}: {e}", full.display()))?;
@@ -256,16 +257,18 @@ mod tests {
         assert!(!dir.exists());
 
         // Path traversal must be rejected
-        assert!(discard_file(
-            &repo,
-            &FileChange {
-                path: "../escape.txt".into(),
-                orig_path: None,
-                status: ChangeKind::Untracked,
-                staged: false,
-            },
-        )
-        .is_err());
+        assert!(
+            discard_file(
+                &repo,
+                &FileChange {
+                    path: "../escape.txt".into(),
+                    orig_path: None,
+                    status: ChangeKind::Untracked,
+                    staged: false,
+                },
+            )
+            .is_err()
+        );
 
         let _ = fs::remove_dir_all(&repo);
     }

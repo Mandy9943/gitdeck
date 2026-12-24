@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gitdeck::git::{
-    ChangeKind, DiffSource, actions, diff, discovery, log, status, worktree,
-};
+use gitdeck::git::{ChangeKind, DiffSource, actions, diff, discovery, log, status, worktree};
 
 struct TempWorkspace {
     path: PathBuf,
@@ -125,7 +123,11 @@ fn multi_repo_end_to_end_workflow() {
     // 3. Create branch, modify file, check Unstaged diff, commit, verify log & commit files
     actions::create_branch(&backend, "fix/parser", None).unwrap();
     let branches = actions::list_branches(&backend).unwrap();
-    assert!(branches.iter().any(|b| b.name == "fix/parser" && b.is_current));
+    assert!(
+        branches
+            .iter()
+            .any(|b| b.name == "fix/parser" && b.is_current)
+    );
     assert!(branches.iter().any(|b| b.name == "main" && !b.is_current));
 
     fs::write(

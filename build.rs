@@ -4,7 +4,8 @@ use std::process::Command;
 /// they run the same build.
 fn main() {
     let hash = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
+    let dirty =
+        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
     let date = git(&["log", "-1", "--format=%cs"]).unwrap_or_default();
 
     let hash = if dirty { format!("{hash}+dirty") } else { hash };

@@ -8,10 +8,10 @@ use egui::{
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
 };
 
-use crate::ui::containers::{DockerView, show_containers};
 use crate::git::worktree::{TreeRoot, join_rel};
 use crate::git::{ChangeKind, DiffSource, FileChange};
 use crate::theme;
+use crate::ui::containers::{DockerView, show_containers};
 use crate::ui::icons::{self, Glyph};
 use crate::ui::{
     DirListing, FileTreeState, RepoUiState, UiCommand, clickable_row, file_location_menu,
@@ -255,8 +255,14 @@ fn show_repo_card_header(
             } else {
                 (theme::TEXT_MUTED, "Browse and edit any file")
             };
-            if icons::glyph_button(ui, Glyph::Folder, vec2(18.0, 18.0), tree_color, tree_tooltip)
-                .clicked()
+            if icons::glyph_button(
+                ui,
+                Glyph::Folder,
+                vec2(18.0, 18.0),
+                tree_color,
+                tree_tooltip,
+            )
+            .clicked()
             {
                 commands.push(UiCommand::ToggleFileTree(repo_root.clone()));
             }
@@ -361,14 +367,21 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
         .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| {
             ui.label(
-                RichText::new(format!("{} agent{}", reporting.len(), if reporting.len() == 1 { "" } else { "s" }))
-                    .size(11.0)
-                    .strong()
-                    .color(theme::ON_ACCENT),
+                RichText::new(format!(
+                    "{} agent{}",
+                    reporting.len(),
+                    if reporting.len() == 1 { "" } else { "s" }
+                ))
+                .size(11.0)
+                .strong()
+                .color(theme::ON_ACCENT),
             );
         })
         .response
-        .on_hover_text(format!("Herdr: most urgent is {}", theme::agent_state_label(worst)));
+        .on_hover_text(format!(
+            "Herdr: most urgent is {}",
+            theme::agent_state_label(worst)
+        ));
 }
 
 /// Every agent in one list, most urgent first, named by where it works.
@@ -541,8 +554,14 @@ fn show_view_switch(ui: &mut Ui, containers: bool, commands: &mut Vec<UiCommand>
 
 fn terminal_button(ui: &mut Ui, folder: &Path, commands: &mut Vec<UiCommand>) {
     let tooltip = "New terminal here (ctrl+shift+t)";
-    if icons::glyph_button(ui, Glyph::Terminal, vec2(18.0, 18.0), theme::TEXT_MUTED, tooltip)
-        .clicked()
+    if icons::glyph_button(
+        ui,
+        Glyph::Terminal,
+        vec2(18.0, 18.0),
+        theme::TEXT_MUTED,
+        tooltip,
+    )
+    .clicked()
     {
         commands.push(UiCommand::NewTerminal(folder.to_path_buf()));
     }
@@ -565,21 +584,33 @@ fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<U
     for agent in terminals {
         let state = agent.agent_state();
         let dimmed = !agent.is_agent();
-        let name_color = if dimmed { theme::TEXT_MUTED } else { theme::TEXT_PRIMARY };
+        let name_color = if dimmed {
+            theme::TEXT_MUTED
+        } else {
+            theme::TEXT_PRIMARY
+        };
         let resp = clickable_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
             ui.painter()
                 .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
             ui.add(
-                Label::new(RichText::new(agent.display_name()).size(12.0).color(name_color))
-                    .truncate(),
+                Label::new(
+                    RichText::new(agent.display_name())
+                        .size(12.0)
+                        .color(name_color),
+                )
+                .truncate(),
             );
             if let Some(fg) = &agent.foreground {
                 ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
             }
         })
-        .on_hover_text(format!("{} · {}", agent.address, theme::agent_state_label(state)));
+        .on_hover_text(format!(
+            "{} · {}",
+            agent.address,
+            theme::agent_state_label(state)
+        ));
         if state == AgentState::NeedsYou
             && let Some(status) = &agent.status
         {
@@ -703,7 +734,13 @@ fn show_repo_card_files(ui: &mut Ui, repo: &RepoUiState, commands: &mut Vec<UiCo
         repo_dirs: HashSet::new(),
     };
     ui.add_space(2.0);
-    tree_header(ui, "FILES", "Create a file in the repository root", &tree, commands);
+    tree_header(
+        ui,
+        "FILES",
+        "Create a file in the repository root",
+        &tree,
+        commands,
+    );
     show_tree_dir(ui, &tree, "", 0, commands);
 }
 
@@ -808,7 +845,12 @@ fn show_tree_dir(
     }
     if entries.len() > MAX_TREE_ROWS_PER_DIR {
         let hidden = entries.len() - MAX_TREE_ROWS_PER_DIR;
-        tree_note(ui, indent, &format!("{hidden} more not shown"), theme::TEXT_MUTED);
+        tree_note(
+            ui,
+            indent,
+            &format!("{hidden} more not shown"),
+            theme::TEXT_MUTED,
+        );
     }
 }
 
@@ -846,8 +888,13 @@ fn show_tree_dir_row(
         } else {
             Glyph::ChevronRight
         };
-        let arrow_resp =
-            icons::glyph_button(ui, arrow, vec2(16.0, 16.0), theme::TEXT_MUTED, "Expand/Collapse");
+        let arrow_resp = icons::glyph_button(
+            ui,
+            arrow,
+            vec2(16.0, 16.0),
+            theme::TEXT_MUTED,
+            "Expand/Collapse",
+        );
         let name_resp = tree_name_label(ui, name, path);
         if tree.repo_dirs.contains(path) {
             ui.label(RichText::new("repo").size(10.5).color(theme::ACCENT))
@@ -971,16 +1018,13 @@ fn show_change_row(
         });
 
         if let Some(dir) = parent_dir {
-            let dir_resp = ui.add(
-                Label::new(
-                    RichText::new(dir)
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
+            let dir_resp = ui
+                .add(
+                    Label::new(RichText::new(dir).size(11.0).color(theme::TEXT_MUTED))
+                        .truncate()
+                        .sense(Sense::click()),
                 )
-                .truncate()
-                .sense(Sense::click()),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
+                .on_hover_cursor(CursorIcon::PointingHand);
             if dir_resp.clicked() {
                 commands.push(UiCommand::OpenDiff {
                     repo_root: repo_root.to_path_buf(),
