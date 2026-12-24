@@ -155,7 +155,7 @@ fn stream_events(out: &Emitter, attempt: &mut u32) -> Result<(), ClientError> {
         return Ok(());
     }
     loop {
-        let n = stream.next()?;
+        let n = stream.next_notification()?;
         if model.apply(n) && !out.emit(HerdrEvent::Terminals(model.live())) {
             return Ok(());
         }

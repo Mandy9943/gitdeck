@@ -134,7 +134,7 @@ pub struct EventStream {
 }
 
 impl EventStream {
-    pub fn next(&mut self) -> Result<Notification, ClientError> {
+    pub fn next_notification(&mut self) -> Result<Notification, ClientError> {
         loop {
             let msg = read_message(&mut self.reader)?;
             if let Some(n) = parse_notification(&msg) {
