@@ -729,6 +729,25 @@ fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<U
     }
 }
 
+/// Draws the rows of a list that are inside the visible area and leaves room for the
+/// others. Every row must be as tall as its buttons.
+fn show_visible_rows<T>(ui: &mut Ui, rows: &[T], mut add_row: impl FnMut(&mut Ui, &T)) {
+    let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let rows_above = |y: f32| ((y - ui.cursor().top()) / row_height).max(0.0);
+    let first = (rows_above(ui.clip_rect().top()).floor() as usize).min(rows.len());
+    let last = (rows_above(ui.clip_rect().bottom()).ceil() as usize).clamp(first, rows.len());
+    let hidden_below = rows.len() - last;
+
+    // Skipped rows still use up their automatic ids, so the ids below do not change.
+    ui.skip_ahead_auto_ids(first);
+    ui.add_space(first as f32 * row_height);
+    for row in &rows[first..last] {
+        add_row(ui, row);
+    }
+    ui.skip_ahead_auto_ids(hidden_below);
+    ui.add_space(hidden_below as f32 * row_height);
+}
+
 fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Vec<UiCommand>) {
     let repo_root = repo.entry.root.clone();
     let repo_name = repo.entry.name.clone();
@@ -749,7 +768,7 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
                 }
             });
         });
-        for change in &status.staged {
+        show_visible_rows(ui, &status.staged, |ui, change| {
             show_change_row(
                 ui,
                 &repo_root,
@@ -759,7 +778,7 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
                 status.operation,
                 commands,
             );
-        }
+        });
     }
 
     if working_count > 0 {
@@ -788,21 +807,18 @@ fn show_repo_card_changes(ui: &mut Ui, repo: &mut RepoUiState, commands: &mut Ve
                 }
             });
         });
-        let working = status
-            .conflicted
-            .iter()
-            .chain(&status.unstaged)
-            .chain(&status.untracked);
-        for change in working {
-            show_change_row(
-                ui,
-                &repo_root,
-                &repo_name,
-                change,
-                false,
-                status.operation,
-                commands,
-            );
+        for changes in [&status.conflicted, &status.unstaged, &status.untracked] {
+            show_visible_rows(ui, changes, |ui, change| {
+                show_change_row(
+                    ui,
+                    &repo_root,
+                    &repo_name,
+                    change,
+                    false,
+                    status.operation,
+                    commands,
+                );
+            });
         }
     }
 
@@ -1285,4 +1301,107 @@ fn show_change_row(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, RawInput, Rect, Shape, pos2};
+
+    use super::*;
+    use crate::git::{RepoEntry, RepoId, RepoStatus};
+
+    fn repo_with_changes(count: usize) -> RepoUiState {
+        let changes = |kind, status| {
+            (0..count)
+                .map(|i| FileChange {
+                    path: format!("{kind}_{i}.txt"),
+                    orig_path: None,
+                    status,
+                    staged: kind == "staged",
+                })
+                .collect::<Vec<_>>()
+        };
+        RepoUiState::new(RepoEntry {
+            id: RepoId(0),
+            name: "app".to_owned(),
+            root: PathBuf::from("/app"),
+            rel_path: String::new(),
+            enabled: true,
+            status: RepoStatus {
+                staged: changes("staged", ChangeKind::Modified),
+                conflicted: changes("conflicted", ChangeKind::Conflicted),
+                unstaged: changes("unstaged", ChangeKind::Modified),
+                ..Default::default()
+            },
+            loading: false,
+            error: None,
+        })
+    }
+
+    struct Drawn {
+        /// Every file name painted, with its distance to the top of the list.
+        names: HashMap<String, f32>,
+        height: f32,
+        /// Includes the widgets laid out outside the window, which egui does not paint.
+        widgets: usize,
+    }
+
+    fn draw_changes(count: usize, window_height: f32, offset: f32) -> Drawn {
+        let ctx = Context::default();
+        theme::apply_theme(&ctx);
+        let mut repo = repo_with_changes(count);
+        let mut content = Rect::NOTHING;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                pos2(0.0, 0.0),
+                vec2(300.0, window_height),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ScrollArea::vertical()
+                .vertical_scroll_offset(offset)
+                .show(ui, |ui| {
+                    show_repo_card_changes(ui, &mut repo, &mut Vec::new());
+                    content = ui.min_rect();
+                });
+        });
+        output.textures_delta.clear();
+        let names = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.pos.y - content.top()))
+                }
+                _ => None,
+            })
+            .filter(|(text, _)| text.ends_with(".txt"))
+            .collect();
+        let widgets = ctx.viewport(|viewport| {
+            let layers = viewport.prev_pass.widgets.layers();
+            layers.map(|(_, widgets)| widgets.len()).sum()
+        });
+        Drawn {
+            names,
+            height: content.height(),
+            widgets,
+        }
+    }
+
+    #[test]
+    fn a_long_change_list_draws_only_the_visible_rows_in_their_place() {
+        let all = draw_changes(200, 20_000.0, 0.0);
+        assert_eq!(all.names.len(), 600);
+
+        for offset in [0.0, 3_000.0, 7_000.0] {
+            let visible = draw_changes(200, 500.0, offset);
+            assert!((visible.height - all.height).abs() < 1.0);
+            assert!(visible.names.len() > 15);
+            assert!(visible.widgets < all.widgets / 10);
+            for (name, y) in visible.names {
+                assert!((y - all.names[&name]).abs() < 1.0, "{name} moved");
+            }
+        }
+    }
 }
