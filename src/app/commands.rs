@@ -323,8 +323,8 @@ impl GitDeckApp {
                     });
                 }
                 UiCommand::SelectTab(idx) => {
-                    if idx < self.tabs.len() {
-                        self.active_tab = Some(idx);
+                    if let Some(id) = self.tabs.get(idx).map(|t| t.id) {
+                        self.show_tab(id);
                     }
                 }
                 UiCommand::CloseTab(idx) => {
@@ -335,12 +335,12 @@ impl GitDeckApp {
                                 title: tab.title.clone(),
                             });
                         } else {
-                            self.force_close_tab(idx);
+                            self.force_close_tab_ids(&[tab.id]);
                         }
                     }
                 }
-                UiCommand::CloseTabs(scope) => {
-                    self.close_tabs(scope);
+                UiCommand::CloseTabs(side, scope) => {
+                    self.close_tabs(side, scope);
                 }
                 UiCommand::ForceCloseTabIds(ids) => {
                     self.force_close_tab_ids(&ids);
@@ -373,7 +373,7 @@ impl GitDeckApp {
                 UiCommand::SetSplitDiff(split) => {
                     self.config.split_diff = split;
                     self.config.save();
-                    if let Some(idx) = self.active_tab
+                    if let Some(idx) = self.focused_idx()
                         && let Some(tab) = self.tabs.get_mut(idx)
                     {
                         tab.current_hunk = 0;

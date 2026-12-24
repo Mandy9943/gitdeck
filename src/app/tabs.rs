@@ -13,7 +13,7 @@ impl GitDeckApp {
 
     /// Loads the tab in front if what it shows is outdated, one load at a time.
     pub(super) fn load_active_tab(&mut self) {
-        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+        let Some(tab) = self.focused_idx().and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
         if !tab.wants_load() {
@@ -32,35 +32,19 @@ impl GitDeckApp {
         });
     }
 
-    /// Closes the tabs in `scope` that have no unsaved edits right away, then asks
+    /// Closes the tabs of `side` in `scope` that have no unsaved edits right away, then asks
     /// about the ones that do.
-    pub(super) fn close_tabs(&mut self, scope: TabScope) {
-        let mut clean: Vec<u64> = Vec::new();
-        let mut dirty: Vec<u64> = Vec::new();
-        for (idx, tab) in self.tabs.iter().enumerate() {
-            let in_scope = match scope {
-                TabScope::All => true,
-                TabScope::Others(keep) => idx != keep,
-                TabScope::ToTheRight(from) => idx > from,
-                TabScope::Saved => !tab.is_dirty(),
-            };
-            if !in_scope {
-                continue;
-            }
-            if tab.is_dirty() {
-                dirty.push(tab.id);
-            } else {
-                clean.push(tab.id);
-            }
-        }
-
+    pub(super) fn close_tabs(&mut self, side: Side, scope: TabScope) {
         let kept_id = match scope {
             TabScope::Others(keep) => self.tabs.get(keep).map(|t| t.id),
             _ => None,
         };
+        let (dirty, clean): (Vec<u64>, Vec<u64>) = Panes::in_scope(&self.tabs, side, scope)
+            .into_iter()
+            .partition(|id| self.tabs.iter().any(|t| t.id == *id && t.is_dirty()));
         self.force_close_tab_ids(&clean);
         if let Some(id) = kept_id {
-            self.active_tab = self.tabs.iter().position(|t| t.id == id);
+            self.show_tab(id);
         }
 
         if !dirty.is_empty() {
@@ -69,28 +53,18 @@ impl GitDeckApp {
     }
 
     pub(super) fn force_close_tab_ids(&mut self, ids: &[u64]) {
-        let mut idx = self.tabs.len();
-        while idx > 0 {
-            idx -= 1;
-            if ids.contains(&self.tabs[idx].id) {
-                self.force_close_tab(idx);
-            }
+        for id in ids {
+            self.panes.remove(&mut self.tabs, *id);
         }
     }
 
-    pub(super) fn force_close_tab(&mut self, idx: usize) {
-        if idx < self.tabs.len() {
-            self.tabs.remove(idx);
-            if self.tabs.is_empty() {
-                self.active_tab = None;
-            } else if let Some(cur) = self.active_tab {
-                if cur >= self.tabs.len() {
-                    self.active_tab = Some(self.tabs.len() - 1);
-                } else if cur > idx {
-                    self.active_tab = Some(cur - 1);
-                }
-            }
-        }
+    pub(super) fn focused_idx(&self) -> Option<usize> {
+        let id = self.panes.focused_tab()?;
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    pub(super) fn show_tab(&mut self, id: u64) {
+        self.panes.show(&mut self.tabs, id);
     }
 
     pub(super) fn open_or_focus_tab(
@@ -107,7 +81,7 @@ impl GitDeckApp {
             .position(|t| t.repo_root == repo_root && same_tab_target(&t.source, &source));
 
         if !force_large && let Some(idx) = existing {
-            self.active_tab = Some(idx);
+            self.show_tab(self.tabs[idx].id);
             let tab = &mut self.tabs[idx];
             if start_in_edit && tab.editor.is_some() {
                 tab.mode = TabMode::Edit;
@@ -132,7 +106,8 @@ impl GitDeckApp {
             tab.loading = true;
             tab.force_large = true;
             tab.reload();
-            self.active_tab = Some(idx);
+            let id = tab.id;
+            self.show_tab(id);
             return;
         }
 
@@ -141,7 +116,7 @@ impl GitDeckApp {
         let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, start_in_edit);
         tab.force_large = force_large;
         self.tabs.push(tab);
-        self.active_tab = Some(self.tabs.len() - 1);
+        self.show_tab(tab_id);
     }
 
     /// Saves the tab's edits, unless the file changed on disk since they were started
@@ -160,11 +135,12 @@ impl GitDeckApp {
         match changed {
             Ok(false) => self.write_tab(idx),
             Ok(true) => {
-                self.active_tab = Some(idx);
+                self.show_tab(tab_id);
                 self.modal = Some(ModalState::ConfirmOverwrite { tab_id, title });
                 false
             }
             Err(err) => {
+                self.show_tab(tab_id);
                 self.push_toast(format!("Refused save for {title}"), Some(err), true);
                 false
             }
@@ -178,7 +154,7 @@ impl GitDeckApp {
         let Some(editor) = tab.editor.as_mut() else {
             return false;
         };
-        let title = tab.title.clone();
+        let (tab_id, title) = (tab.id, tab.title.clone());
         let written = resolve_repo_path(&tab.repo_root, tab.source.file_path(), false)
             .and_then(|path| fs::write(path, &editor.text).map_err(|e| e.to_string()));
         match written {
@@ -192,6 +168,7 @@ impl GitDeckApp {
                 true
             }
             Err(err) => {
+                self.show_tab(tab_id);
                 self.push_toast(format!("Failed to save {title}"), Some(err), true);
                 false
             }

@@ -26,12 +26,13 @@ impl GitDeckApp {
 
     pub(super) fn open_agent_tab(&mut self, address: String) {
         if let Some(idx) = self.agent_tab_index(&address) {
-            self.active_tab = Some(idx);
+            self.show_tab(self.tabs[idx].id);
             return;
         }
         let tab = self.new_agent_tab(address);
+        let id = tab.id;
         self.tabs.push(tab);
-        self.active_tab = Some(self.tabs.len() - 1);
+        self.show_tab(id);
     }
 
     /// Opens an agent that `parent` started right after the parent's tab (and its other
@@ -43,32 +44,20 @@ impl GitDeckApp {
         let Some(parent_idx) = self.agent_tab_index(parent) else {
             return;
         };
-        let parent_of = |addr: &str| {
-            self.herdr_terminals
-                .iter()
-                .find(|t| t.address == addr)
-                .and_then(|t| t.parent.as_deref())
-        };
-        let at = self
-            .tabs
+        let siblings: HashSet<String> = self
+            .herdr_terminals
             .iter()
-            .enumerate()
-            .skip(parent_idx + 1)
-            .take_while(|(_, t)| {
+            .filter(|t| t.parent.as_deref() == Some(parent))
+            .map(|t| t.address.clone())
+            .collect();
+        let parent_id = self.tabs[parent_idx].id;
+        let tab = self.new_agent_tab(address);
+        self.panes
+            .insert_child(&mut self.tabs, tab, parent_id, |t| {
                 t.agent
                     .as_ref()
-                    .is_some_and(|a| parent_of(&a.address) == Some(parent))
-            })
-            .last()
-            .map_or(parent_idx, |(i, _)| i)
-            + 1;
-        let tab = self.new_agent_tab(address);
-        self.tabs.insert(at, tab);
-        if let Some(active) = self.active_tab.as_mut()
-            && *active >= at
-        {
-            *active += 1;
-        }
+                    .is_some_and(|a| siblings.contains(&a.address))
+            });
     }
 
     pub(super) fn new_agent_tab(&mut self, address: String) -> OpenTab {
@@ -116,7 +105,7 @@ impl GitDeckApp {
 
     pub(super) fn tick_agent_tab(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.focused);
-        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+        let Some(tab) = self.focused_idx().and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
         let Some(agent) = tab.agent.as_mut() else {
@@ -140,7 +129,7 @@ impl GitDeckApp {
 
     pub(super) fn poll_agent_activity(&mut self, ctx: &egui::Context, window_focused: bool) {
         let on_view = self
-            .active_tab
+            .focused_idx()
             .and_then(|i| self.tabs.get(i))
             .and_then(|t| t.agent.as_ref())
             .filter(|_| window_focused)

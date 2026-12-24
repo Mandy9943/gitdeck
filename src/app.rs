@@ -1,6 +1,7 @@
 mod agents;
 mod commands;
 mod dictation;
+mod panes;
 mod tabs;
 mod worker_events;
 
@@ -47,9 +48,11 @@ use crate::ui::term_text::paths_text;
 use crate::ui::toolbar;
 use crate::ui::{
     CommitFilesState, DirListing, EditorBuffer, FileTreeState, ModalState, OpenTab, RepoUiState,
-    TabMode, TabScope, Toast, UiCommand,
+    Side, TabMode, TabScope, Toast, UiCommand,
 };
 use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, WorkspaceWatcher};
+
+use panes::Panes;
 
 const MAX_CACHED_COMMIT_FILES: usize = 64;
 
@@ -69,7 +72,7 @@ pub struct GitDeckApp {
     next_tab_id: u64,
     next_load_id: u64,
     tabs: Vec<OpenTab>,
-    active_tab: Option<usize>,
+    panes: Panes,
     h_scroll: f32,
     modal: Option<ModalState>,
     toast: Option<Toast>,
@@ -127,7 +130,7 @@ impl GitDeckApp {
             next_tab_id: 1,
             next_load_id: 0,
             tabs: Vec::new(),
-            active_tab: None,
+            panes: Panes::default(),
             h_scroll: 0.0,
             modal: None,
             toast: None,
@@ -200,7 +203,7 @@ impl GitDeckApp {
         };
         self.active_repo_root = None;
         self.tabs.clear();
-        self.active_tab = None;
+        self.panes = Panes::default();
         self.discovering = true;
         self.watcher = RepoWatcher::empty();
         self.workspace_watcher = WorkspaceWatcher::empty();
@@ -554,26 +557,26 @@ impl GitDeckApp {
         if ctrl_r {
             commands.push(UiCommand::RefreshAll);
         }
-        if ctrl_w && let Some(idx) = self.active_tab {
+        if ctrl_w && let Some(idx) = self.focused_idx() {
             commands.push(UiCommand::CloseTab(idx));
         }
         if ctrl_shift_w && !self.tabs.is_empty() {
-            commands.push(UiCommand::CloseTabs(TabScope::All));
+            commands.push(UiCommand::CloseTabs(self.panes.focused(), TabScope::All));
         }
         if ctrl_s
-            && let Some(idx) = self.active_tab
+            && let Some(idx) = self.focused_idx()
             && self.tabs.get(idx).is_some_and(|t| t.is_dirty())
         {
             commands.push(UiCommand::SaveTab(idx));
         }
         if ctrl_f
-            && let Some(idx) = self.active_tab
+            && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             tab.search_open = !tab.search_open;
         }
         if (alt_down || alt_up)
-            && let Some(idx) = self.active_tab
+            && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             tab.step_hunk(self.config.split_diff, alt_down);
@@ -608,7 +611,7 @@ impl GitDeckApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
 
-                    let active_tab = self.active_tab.and_then(|idx| self.tabs.get(idx));
+                    let active_tab = self.focused_idx().and_then(|idx| self.tabs.get(idx));
                     let mode = match active_tab.map(|tab| tab.mode) {
                         Some(TabMode::Edit) => "EDIT",
                         Some(TabMode::Diff) => "DIFF",
@@ -852,10 +855,11 @@ impl eframe::App for GitDeckApp {
             );
         }
 
+        let focused_idx = self.focused_idx();
         diff_view::show_central_area(
             ui,
             &mut self.tabs,
-            self.active_tab,
+            focused_idx,
             &self.repos,
             self.config.split_diff,
             self.config.font_size,

@@ -437,25 +437,25 @@ fn tab_context_menu(
             "Close Others",
             "",
             tab_count > 1,
-            UiCommand::CloseTabs(TabScope::Others(idx)),
+            UiCommand::CloseTabs(tab.side, TabScope::Others(idx)),
         ),
         (
             "Close to the Right",
             "",
             idx + 1 < tab_count,
-            UiCommand::CloseTabs(TabScope::ToTheRight(idx)),
+            UiCommand::CloseTabs(tab.side, TabScope::ToTheRight(idx)),
         ),
         (
             "Close Saved",
             "",
             true,
-            UiCommand::CloseTabs(TabScope::Saved),
+            UiCommand::CloseTabs(tab.side, TabScope::Saved),
         ),
         (
             "Close All",
             "Ctrl+Shift+W",
             true,
-            UiCommand::CloseTabs(TabScope::All),
+            UiCommand::CloseTabs(tab.side, TabScope::All),
         ),
     ];
     for (label, shortcut, enabled, command) in items {

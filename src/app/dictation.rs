@@ -2,7 +2,7 @@ use super::*;
 
 impl GitDeckApp {
     pub(super) fn active_agent_address(&self) -> Option<&str> {
-        self.active_tab
+        self.focused_idx()
             .and_then(|i| self.tabs.get(i))
             .and_then(|t| t.agent.as_ref())
             .map(|a| a.address.as_str())

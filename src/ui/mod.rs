@@ -159,7 +159,7 @@ pub enum UiCommand {
     OpenCreateBranchModal(PathBuf),
     SelectTab(usize),
     CloseTab(usize),
-    CloseTabs(TabScope),
+    CloseTabs(Side, TabScope),
     ForceCloseTabIds(Vec<u64>),
     SaveAndCloseTabIds(Vec<u64>),
     SaveTab(usize),
@@ -437,8 +437,27 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
+/// The two groups of tabs, next to each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 pub struct OpenTab {
     pub id: u64,
+    pub side: Side,
+    /// The user just brought it to the front; it takes the keyboard once drawn.
+    pub just_shown: bool,
     pub repo_root: PathBuf,
     pub repo_name: String,
     pub source: DiffSource,
@@ -508,6 +527,8 @@ impl OpenTab {
         };
         Self {
             id,
+            side: Side::Left,
+            just_shown: false,
             repo_root,
             repo_name,
             source,
@@ -606,7 +627,7 @@ impl OpenTab {
     }
 }
 
-/// Which tabs a bulk close acts on, relative to the tab it was requested from.
+/// Which tabs of a side a bulk close acts on, relative to the tab it was requested from.
 #[derive(Debug, Clone, Copy)]
 pub enum TabScope {
     All,
