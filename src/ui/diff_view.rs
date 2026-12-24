@@ -642,6 +642,12 @@ fn shorten_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
         .unwrap_or_else(|| parts[parts.len() - 1].to_owned())
 }
 
+/// A side too narrow to split offers only `Inline`, so clicking it there says nothing
+/// about how the user likes their diffs.
+fn remember_split(split: bool, too_narrow_for_split: bool) -> Option<UiCommand> {
+    (!too_narrow_for_split).then_some(UiCommand::SetSplitDiff(split))
+}
+
 fn show_tab_actions(
     ui: &mut Ui,
     idx: usize,
@@ -742,7 +748,7 @@ fn show_tab_actions(
         .clicked()
     {
         tab.mode = TabMode::Diff;
-        commands.push(UiCommand::SetSplitDiff(false));
+        commands.extend(remember_split(false, too_narrow_for_split));
     }
     let split_label = egui::Button::selectable(
         tab.mode == TabMode::Diff && split_diff,
@@ -754,7 +760,7 @@ fn show_tab_actions(
         .clicked()
     {
         tab.mode = TabMode::Diff;
-        commands.push(UiCommand::SetSplitDiff(true));
+        commands.extend(remember_split(true, too_narrow_for_split));
     }
 
     if tab.mode == TabMode::Diff {
@@ -1485,5 +1491,14 @@ mod tests {
         assert_eq!(shorten_path(path, up_to(40)), "demo / src / ui / panes.rs");
         assert_eq!(shorten_path(path, up_to(20)), "… / ui / panes.rs");
         assert_eq!(shorten_path(path, up_to(3)), "panes.rs");
+    }
+
+    #[test]
+    fn going_back_to_the_diff_in_a_narrow_side_keeps_the_saved_preference() {
+        assert!(remember_split(false, true).is_none());
+        assert!(matches!(
+            remember_split(false, false),
+            Some(UiCommand::SetSplitDiff(false))
+        ));
     }
 }

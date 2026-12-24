@@ -609,7 +609,7 @@ impl GitDeckApp {
                             .on_hover_text("Running containers; click to show or hide them")
                             .clicked()
                         {
-                            let show = !self.config.containers_view;
+                            let show = !self.config.containers_on_screen();
                             commands.push(UiCommand::ShowContainers(show));
                         }
                     }

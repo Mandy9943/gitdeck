@@ -191,6 +191,15 @@ impl AppConfig {
         self.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
     }
 
+    pub fn containers_on_screen(&self) -> bool {
+        self.sidebar_visible && self.containers_view
+    }
+
+    pub fn show_containers(&mut self, show: bool) {
+        self.containers_view = show;
+        self.sidebar_visible |= show;
+    }
+
     pub fn agent_prompt_global(&self) -> &str {
         self.agent_prompt.as_deref().unwrap_or(DEFAULT_AGENT_PROMPT)
     }
@@ -270,6 +279,20 @@ mod tests {
             "cleared on purpose, not back to the default"
         );
         assert!(cfg.project_agent_prompts.is_empty());
+    }
+
+    #[test]
+    fn containers_come_with_the_sidebar_they_live_in() {
+        let mut cfg = AppConfig {
+            sidebar_visible: false,
+            containers_view: true,
+            ..Default::default()
+        };
+        assert!(!cfg.containers_on_screen());
+        cfg.show_containers(true);
+        assert!(cfg.containers_on_screen());
+        cfg.show_containers(false);
+        assert!(cfg.sidebar_visible, "back to the repositories");
     }
 
     #[test]

@@ -68,7 +68,7 @@ impl GitDeckApp {
                     self.herdr.request(HerdrRequest::Interrupt { address });
                 }
                 UiCommand::ShowContainers(show) => {
-                    self.config.containers_view = show;
+                    self.config.show_containers(show);
                     self.config.save();
                     self.docker.set_shown(show);
                 }

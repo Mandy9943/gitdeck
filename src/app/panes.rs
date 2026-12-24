@@ -144,7 +144,7 @@ impl Panes {
     }
 
     pub fn toggle_maximized(&mut self) {
-        if self.left.is_some() && self.right.is_some() {
+        if !self.cramped && self.left.is_some() && self.right.is_some() {
             self.maximized = !self.maximized;
         }
     }
@@ -213,6 +213,18 @@ mod tests {
         p.remove(&mut t, 9);
         assert_eq!((p.focused(), p.active(R)), (L, None));
         assert_eq!(p.visible(), vec![1]);
+    }
+
+    #[test]
+    fn a_narrow_window_does_not_maximize_for_later() {
+        let mut t = tabs(&[(1, L), (9, R)]);
+        let mut p = Panes::default();
+        p.show(&mut t, 1);
+        p.show(&mut t, 9);
+        p.cramped = true;
+        p.toggle_maximized();
+        p.cramped = false;
+        assert_eq!(p.visible(), vec![9, 1]);
     }
 
     #[test]
