@@ -116,9 +116,10 @@ impl GitDeckApp {
     }
 
     pub(super) fn show_next_agent(&mut self) {
-        let agents =
-            sidebar::agents_overview(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
-        let order: Vec<(&str, AgentState)> = agents
+        let list =
+            sidebar::terminal_list(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
+        let order: Vec<(&str, AgentState)> = list
+            .agents
             .iter()
             .map(|(t, _)| (t.address.as_str(), t.agent_state()))
             .collect();

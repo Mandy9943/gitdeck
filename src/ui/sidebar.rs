@@ -102,9 +102,9 @@ pub fn show_sidebar(
                 });
             });
             ui.add_space(4.0);
-            let all_agents = agents_overview(repos, workspace, agents);
-            if !all_agents.is_empty() {
-                show_agents_panel(ui, &all_agents, commands);
+            let list = terminal_list(repos, workspace, agents);
+            if !(list.agents.is_empty() && list.terminals.is_empty()) {
+                show_terminals_panel(ui, &list, panel_rect.height() / 2.0, commands);
                 ui.add_space(8.0);
             }
             // A folder that is itself a repository already has its repository card.
@@ -202,9 +202,6 @@ fn show_repo_card(
             let has_changes = repo.entry.status.total_changes() > 0;
             if repo.entry.enabled && has_changes && repo.changes_expanded {
                 show_repo_card_changes(ui, repo, commands);
-            }
-            if !agents.is_empty() {
-                show_repo_card_agents(ui, agents, commands);
             }
             if repo.files.visible {
                 show_repo_card_files(ui, repo, commands);
@@ -480,12 +477,19 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
         ));
 }
 
-/// Every agent in one list, most urgent first, named by where it works.
-pub(crate) fn agents_overview<'a>(
+/// Every live terminal of the workspace, each with the repository or folder it works in.
+pub(crate) struct TerminalList<'a> {
+    pub agents: Vec<(&'a Terminal, String)>,
+    pub terminals: Vec<(&'a Terminal, String)>,
+}
+
+/// Agents that need the user go first. The rest keep their place whatever they do, so a
+/// row does not move away from the pointer.
+pub(crate) fn terminal_list<'a>(
     repos: &[RepoUiState],
     workspace: Option<&Path>,
     agents: &'a HashMap<PathBuf, Vec<Terminal>>,
-) -> Vec<(&'a Terminal, String)> {
+) -> TerminalList<'a> {
     let place_of = |root: &PathBuf| {
         repos
             .iter()
@@ -499,29 +503,31 @@ pub(crate) fn agents_overview<'a>(
             })
             .unwrap_or_else(|| root.display().to_string())
     };
-    let mut list: Vec<(&Terminal, String)> = agents
+    let mut all: Vec<(&Terminal, String)> = agents
         .iter()
         .flat_map(|(root, terms)| {
             let place = place_of(root);
-            terms
-                .iter()
-                .filter(|t| t.is_agent())
-                .map(move |t| (t, place.clone()))
+            terms.iter().map(move |t| (t, place.clone()))
         })
         .collect();
-    list.sort_by(|a, b| {
-        b.0.agent_state()
-            .severity()
-            .cmp(&a.0.agent_state().severity())
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.0.address.cmp(&b.0.address))
+    all.sort_by_cached_key(|(t, place)| {
+        (
+            t.agent_state() != AgentState::NeedsYou,
+            place.clone(),
+            t.created_ms,
+            t.address.clone(),
+        )
     });
-    list
+    let (agents, terminals) = all.into_iter().partition(|(t, _)| t.is_agent());
+    TerminalList { agents, terminals }
 }
 
-fn show_agents_panel(ui: &mut Ui, agents: &[(&Terminal, String)], commands: &mut Vec<UiCommand>) {
-    ui.label(section_label(format!("AGENTS · {}", agents.len())));
-    ui.add_space(2.0);
+fn show_terminals_panel(
+    ui: &mut Ui,
+    list: &TerminalList,
+    max_height: f32,
+    commands: &mut Vec<UiCommand>,
+) {
     Frame::NONE
         .fill(theme::BG_RAISED)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -530,51 +536,65 @@ fn show_agents_panel(ui: &mut Ui, agents: &[(&Terminal, String)], commands: &mut
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical()
-                .id_salt("agents_overview_scroll")
-                .max_height(170.0)
+                .id_salt("terminals_panel_scroll")
+                .max_height(max_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (agent, place) in agents {
-                        show_agent_overview_row(ui, agent, place, commands);
+                    for (heading, rows) in
+                        [("AGENTS", &list.agents), ("TERMINALS", &list.terminals)]
+                    {
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        ui.label(section_label(format!("{heading} · {}", rows.len())));
+                        for (terminal, place) in rows {
+                            show_terminal_row(ui, terminal, place, commands);
+                        }
                     }
                 });
         });
 }
 
-fn show_agent_overview_row(
-    ui: &mut Ui,
-    agent: &Terminal,
-    place: &str,
-    commands: &mut Vec<UiCommand>,
-) {
-    let state = agent.agent_state();
+fn show_terminal_row(ui: &mut Ui, terminal: &Terminal, place: &str, commands: &mut Vec<UiCommand>) {
+    let state = terminal.agent_state();
     let resp = clickable_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-        ui.painter()
-            .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
-        ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
-        let program = agent.foreground.as_ref().map_or("", |fg| fg.name.as_str());
-        ui.label(
-            RichText::new(format!("{} {program}", agent.display_name()))
-                .size(11.0)
-                .color(theme::TEXT_MUTED),
-        );
+        if terminal.is_agent() {
+            ui.painter()
+                .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(theme::agent_state_label(state))
-                    .size(11.0)
-                    .color(theme::agent_state_color(state)),
-            );
+            if terminal.is_agent() {
+                ui.label(
+                    RichText::new(theme::agent_state_label(state))
+                        .size(11.0)
+                        .color(theme::agent_state_color(state)),
+                );
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
+                let program = terminal
+                    .foreground
+                    .as_ref()
+                    .map_or("", |fg| fg.name.as_str());
+                let name = format!("{} {program}", terminal.display_name());
+                ui.add(
+                    Label::new(RichText::new(name).size(11.0).color(theme::TEXT_MUTED)).truncate(),
+                );
+            });
         });
     })
-    .on_hover_text(agent.work_dir());
+    .on_hover_text(terminal.work_dir());
+    if let Some(detail) = terminal.waiting_detail() {
+        ui.add(Label::new(RichText::new(detail).size(11.0).color(theme::STATUS_ERROR)).truncate());
+    }
     if resp.clicked() {
         commands.push(UiCommand::OpenAgent {
-            address: agent.address.clone(),
+            address: terminal.address.clone(),
         });
     }
-    resp.context_menu(|ui| terminal_menu(ui, &agent.address, commands));
+    resp.context_menu(|ui| terminal_menu(ui, &terminal.address, commands));
 }
 
 fn terminal_menu(ui: &mut Ui, address: &str, commands: &mut Vec<UiCommand>) {
@@ -628,11 +648,9 @@ fn show_workspace_card(
                         commands.push(UiCommand::OpenNewAgentModal(workspace.to_path_buf()));
                     }
                     terminal_button(ui, workspace, commands);
+                    show_agent_badge(ui, workspace_agents);
                 });
             });
-            if !workspace_agents.is_empty() {
-                show_repo_card_agents(ui, workspace_agents, commands);
-            }
         });
 }
 
@@ -660,72 +678,6 @@ fn terminal_button(ui: &mut Ui, folder: &Path, commands: &mut Vec<UiCommand>) {
     .clicked()
     {
         commands.push(UiCommand::NewTerminal(folder.to_path_buf()));
-    }
-}
-
-/// Agents first, then the other terminals (shells, dev servers) under their own heading.
-fn show_repo_card_agents(ui: &mut Ui, terminals: &[Terminal], commands: &mut Vec<UiCommand>) {
-    let (agents, others): (Vec<&Terminal>, Vec<&Terminal>) =
-        terminals.iter().partition(|t| t.is_agent());
-    for (heading, list) in [("AGENTS", agents), ("TERMINALS", others)] {
-        if !list.is_empty() {
-            ui.add_space(2.0);
-            ui.label(section_label(heading));
-            show_terminal_rows(ui, &list, commands);
-        }
-    }
-}
-
-fn show_terminal_rows(ui: &mut Ui, terminals: &[&Terminal], commands: &mut Vec<UiCommand>) {
-    for agent in terminals {
-        let state = agent.agent_state();
-        let dimmed = !agent.is_agent();
-        let name_color = if dimmed {
-            theme::TEXT_MUTED
-        } else {
-            theme::TEXT_PRIMARY
-        };
-        let resp = clickable_row(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-            ui.painter()
-                .circle_filled(dot.center(), 3.5, theme::agent_state_color(state));
-            ui.add(
-                Label::new(
-                    RichText::new(agent.display_name())
-                        .size(12.0)
-                        .color(name_color),
-                )
-                .truncate(),
-            );
-            if let Some(fg) = &agent.foreground {
-                ui.label(RichText::new(&fg.name).size(11.0).color(theme::TEXT_MUTED));
-            }
-        })
-        .on_hover_text(format!(
-            "{} · {}",
-            agent.address,
-            theme::agent_state_label(state)
-        ));
-        if state == AgentState::NeedsYou
-            && let Some(status) = &agent.status
-        {
-            let detail = match (status.kind.as_deref(), status.msg.as_deref()) {
-                (Some(kind), Some(msg)) if !msg.is_empty() => format!("{kind}: {msg}"),
-                (_, Some(msg)) if !msg.is_empty() => msg.to_owned(),
-                (Some(kind), _) => kind.to_owned(),
-                _ => status.state.clone(),
-            };
-            ui.add(
-                Label::new(RichText::new(detail).size(11.0).color(theme::STATUS_ERROR)).truncate(),
-            );
-        }
-        if resp.clicked() {
-            commands.push(UiCommand::OpenAgent {
-                address: agent.address.clone(),
-            });
-        }
-        resp.context_menu(|ui| terminal_menu(ui, &agent.address, commands));
     }
 }
 
@@ -1309,6 +1261,50 @@ mod tests {
 
     use super::*;
     use crate::git::{RepoEntry, RepoId, RepoStatus};
+
+    #[test]
+    fn agents_that_need_you_go_first_and_the_rest_stay_put() {
+        let repos: Vec<RepoUiState> = ["api", "front", "web"]
+            .map(|name| {
+                let mut repo = repo_with_changes(0);
+                repo.entry.name = name.to_owned();
+                repo.entry.root = PathBuf::from(format!("/w/{name}"));
+                repo
+            })
+            .into();
+        let terminal = |address: &str, repo: &str, created_ms: u64, state| {
+            let terminal: Terminal = serde_json::from_value(serde_json::json!({
+                "address": address, "cwd": format!("/w/{repo}"), "state": "live",
+                "argv": [if state == AgentState::NoStatus { "bash" } else { "claude" }],
+                "created_ms": created_ms,
+            }))
+            .unwrap();
+            let terminal = Terminal {
+                inferred: Some(state),
+                ..terminal
+            };
+            (PathBuf::from(format!("/w/{repo}")), vec![terminal])
+        };
+        let order = |front: AgentState| {
+            let mut agents = HashMap::from([
+                terminal("t1", "front", 1, front),
+                terminal("t9", "web", 9, AgentState::NeedsYou),
+                terminal("t5", "api", 5, AgentState::Idle),
+            ]);
+            let api = agents.get_mut(Path::new("/w/api")).unwrap();
+            api.extend(terminal("t10", "api", 2, AgentState::Done).1);
+            api.extend(terminal("t3", "api", 3, AgentState::NoStatus).1);
+            let list = terminal_list(&repos, None, &agents);
+            let addresses = |rows: &[(&Terminal, String)]| -> Vec<String> {
+                rows.iter().map(|(t, _)| t.address.clone()).collect()
+            };
+            (addresses(&list.agents), addresses(&list.terminals))
+        };
+        let (agents, shells) = order(AgentState::Working);
+        assert_eq!(agents, ["t9", "t10", "t5", "t1"]);
+        assert_eq!(shells, ["t3"]);
+        assert_eq!(order(AgentState::Done).0, agents);
+    }
 
     fn repo_with_changes(count: usize) -> RepoUiState {
         let changes = |kind, status| {

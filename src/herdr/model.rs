@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -188,6 +187,19 @@ impl Terminal {
         non_empty(&self.title)
             .or_else(|| non_empty(&self.name))
             .unwrap_or(&self.address)
+    }
+
+    /// What the agent waits for, when it says so.
+    pub fn waiting_detail(&self) -> Option<String> {
+        if self.agent_state() != AgentState::NeedsYou {
+            return None;
+        }
+        let status = self.status.as_ref()?;
+        Some(match (non_empty(&status.kind), non_empty(&status.msg)) {
+            (Some(kind), Some(msg)) => format!("{kind}: {msg}"),
+            (None, Some(text)) | (Some(text), None) => text.to_owned(),
+            (None, None) => status.state.clone(),
+        })
     }
 
     pub fn seen_turn(&self) -> Option<u64> {
@@ -432,8 +444,7 @@ fn canonical(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Live terminals grouped under the repository they work in, most urgent first;
-/// terminals that never reported a status (plain shells) go last.
+/// Live terminals grouped under the repository they work in.
 pub fn agents_by_repo(
     terminals: &[Terminal],
     roots: &[PathBuf],
@@ -453,15 +464,6 @@ pub fn agents_by_repo(
             .entry(roots[idx].clone())
             .or_default()
             .push(t.clone());
-    }
-    for list in grouped.values_mut() {
-        list.sort_by_key(|t| {
-            (
-                !t.is_agent(),
-                Reverse(t.agent_state().severity()),
-                t.address.clone(),
-            )
-        });
     }
     grouped
 }
@@ -791,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_by_repo_groups_and_orders() {
+    fn agents_by_repo_groups_by_the_folder_they_work_in() {
         let roots = vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")];
         let st = |s: &str| json!({"state": s});
         let terminals = vec![
@@ -814,7 +816,7 @@ mod tests {
                 .map(|t| t.address.clone())
                 .collect()
         };
-        assert_eq!(addrs("/w/a"), vec!["t3", "t2", "t1"]);
+        assert_eq!(addrs("/w/a"), vec!["t1", "t2", "t3"]);
         assert_eq!(addrs("/w/b"), vec!["t4"]);
         assert_eq!(grouped.len(), 2);
     }
