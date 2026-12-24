@@ -22,6 +22,7 @@ pub fn show_toolbar(
     font_size: f32,
     discovering: bool,
     fetching_all: bool,
+    sidebar_visible: bool,
     commands: &mut Vec<UiCommand>,
 ) {
     let frame = Frame::NONE
@@ -33,6 +34,16 @@ pub fn show_toolbar(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
 
+            let sidebar_color = if sidebar_visible {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            };
+            let tooltip = "Show or hide the sidebar (Ctrl+Shift+B)";
+            let size = vec2(18.0, 18.0);
+            if icons::glyph_button(ui, Glyph::Sidebar, size, sidebar_color, tooltip).clicked() {
+                commands.push(UiCommand::ToggleSidebar);
+            }
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label(RichText::new("git").strong().color(theme::TEXT_BRIGHT));

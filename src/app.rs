@@ -746,6 +746,7 @@ impl eframe::App for GitDeckApp {
             self.config.font_size,
             self.discovering,
             self.fetching_all,
+            self.config.sidebar_visible,
             &mut commands,
         );
 

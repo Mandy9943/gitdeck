@@ -540,190 +540,245 @@ fn tab_context_menu(
 }
 
 fn show_tab_subheader(ui: &mut Ui, idx: usize, tab: &mut OpenTab, commands: &mut Vec<UiCommand>) {
-    let split_diff = tab.split_diff;
+    /// Below this the path and the buttons take a row each.
+    const ONE_ROW_WIDTH: f32 = 620.0;
+    let actions_layout = Layout::right_to_left(Align::Center);
+    let too_narrow_for_split = !effective_split(true, ui.available_width());
     Frame::NONE
         .fill(theme::BG_EDITOR)
         .stroke(Stroke::new(1.0, theme::BORDER))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
+            if ui.available_width() < ONE_ROW_WIDTH {
+                ui.horizontal(|ui| show_tab_path(ui, tab));
+                let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(row, actions_layout.with_main_wrap(true), |ui| {
+                    show_tab_actions(ui, idx, tab, too_narrow_for_split, commands);
+                });
+                return;
+            }
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {}",
-                        tab.repo_name,
-                        tab.source.file_path().replace('/', " / ")
-                    ))
-                    .small()
-                    .color(theme::TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(format!("({})", tab.subtitle))
-                        .small()
-                        .color(theme::TEXT_MUTED),
-                );
-
-                if let Some(doc) = &tab.doc {
-                    ui.label(
-                        RichText::new(format!("+{}", doc.additions))
-                            .small()
-                            .monospace()
-                            .color(theme::STATUS_ADDED),
-                    );
-                    ui.label(
-                        RichText::new(format!("-{}", doc.deletions))
-                            .small()
-                            .monospace()
-                            .color(theme::STATUS_DELETED),
-                    );
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Quick Git action buttons for working-tree / staged tabs
-                    match &tab.source {
-                        DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
-                            let is_untracked = matches!(tab.source, DiffSource::Untracked { .. });
-                            if ui
-                                .button(
-                                    RichText::new("Discard")
-                                        .small()
-                                        .color(theme::STATUS_DELETED),
-                                )
-                                .clicked()
-                            {
-                                commands.push(UiCommand::RequestDiscard {
-                                    repo_root: tab.repo_root.clone(),
-                                    change: FileChange {
-                                        path: path.clone(),
-                                        orig_path: None,
-                                        status: if is_untracked {
-                                            ChangeKind::Untracked
-                                        } else {
-                                            ChangeKind::Modified
-                                        },
-                                        staged: false,
-                                    },
-                                });
-                            }
-                            if ui
-                                .button(RichText::new("Stage").small().color(theme::STATUS_ADDED))
-                                .clicked()
-                            {
-                                commands.push(UiCommand::RunAction {
-                                    repo_root: tab.repo_root.clone(),
-                                    action: GitActionKind::StageFile(path.clone()),
-                                });
-                            }
-                        }
-                        DiffSource::Staged { path, orig_path } => {
-                            if ui.button(RichText::new("Unstage").small()).clicked() {
-                                commands.push(UiCommand::RunAction {
-                                    repo_root: tab.repo_root.clone(),
-                                    action: GitActionKind::UnstageFile {
-                                        path: path.clone(),
-                                        orig_path: orig_path.clone(),
-                                    },
-                                });
-                            }
-                        }
-                        DiffSource::CommitFile { .. }
-                        | DiffSource::WorkingFile { .. }
-                        | DiffSource::LooseFile { .. } => {}
-                    }
-
-                    // Mode toggle: Split | Inline | Edit | Preview
-                    if tab.markdown_source().is_some()
-                        && ui
-                            .selectable_label(
-                                tab.mode == TabMode::Preview,
-                                RichText::new("Preview").small(),
-                            )
-                            .on_hover_text("Rendered Markdown, including unsaved edits")
-                            .clicked()
-                    {
-                        tab.mode = TabMode::Preview;
-                    }
-                    if tab.editor.is_some() {
-                        if ui
-                            .selectable_label(
-                                tab.mode == TabMode::Edit,
-                                RichText::new("Edit").small(),
-                            )
-                            .clicked()
-                        {
-                            tab.mode = TabMode::Edit;
-                        }
-                    } else if tab.source.is_working_tree_editable()
-                        && tab
-                            .doc
-                            .as_ref()
-                            .is_some_and(|d| !d.is_valid_utf8 && !d.is_binary && !d.is_too_large)
-                    {
-                        ui.label(
-                            RichText::new("Non-UTF8 (read-only)")
-                                .small()
-                                .color(theme::TEXT_MUTED),
-                        );
-                    }
-
-                    if ui
-                        .selectable_label(
-                            tab.mode == TabMode::Diff && !split_diff,
-                            RichText::new("Inline").small(),
-                        )
-                        .clicked()
-                    {
-                        tab.mode = TabMode::Diff;
-                        commands.push(UiCommand::SetSplitDiff(false));
-                    }
-                    if ui
-                        .selectable_label(
-                            tab.mode == TabMode::Diff && split_diff,
-                            RichText::new("Split").small(),
-                        )
-                        .clicked()
-                    {
-                        tab.mode = TabMode::Diff;
-                        commands.push(UiCommand::SetSplitDiff(true));
-                    }
-
-                    if tab.mode == TabMode::Diff {
-                        if ui
-                            .button(RichText::new("Find").small())
-                            .on_hover_text("Find in diff (Ctrl+F)")
-                            .clicked()
-                        {
-                            tab.search_open = !tab.search_open;
-                        }
-
-                        let has_hunks = tab.doc.as_ref().is_some_and(|doc| {
-                            if split_diff {
-                                !doc.hunk_starts.is_empty()
-                            } else {
-                                !doc.inline_hunk_starts.is_empty()
-                            }
-                        });
-                        if has_hunks {
-                            if ui
-                                .button(RichText::new("Next").small())
-                                .on_hover_text("Next change hunk (Alt+Down)")
-                                .clicked()
-                            {
-                                tab.step_hunk(true);
-                            }
-                            if ui
-                                .button(RichText::new("Prev").small())
-                                .on_hover_text("Previous change hunk (Alt+Up)")
-                                .clicked()
-                            {
-                                tab.step_hunk(false);
-                            }
-                        }
-                    } else if tab.is_dirty() && ui.button(RichText::new("Save").small()).clicked() {
-                        commands.push(UiCommand::SaveTab(idx));
-                    }
+                ui.with_layout(actions_layout, |ui| {
+                    show_tab_actions(ui, idx, tab, too_narrow_for_split, commands);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        show_tab_path(ui, tab);
+                    });
                 });
             });
         });
+}
+
+/// The file being shown and its line counts, in the room there is: the subtitle goes
+/// first, then the start of the path.
+fn show_tab_path(ui: &mut Ui, tab: &OpenTab) {
+    let font = TextStyle::Small.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x;
+    let width = |text: &str| {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT_PRIMARY);
+        galley.size().x + gap
+    };
+    let counts = tab
+        .doc
+        .as_ref()
+        .map(|doc| (format!("+{}", doc.additions), format!("-{}", doc.deletions)));
+    let counts_width = counts
+        .as_ref()
+        .map_or(0.0, |(added, deleted)| width(added) + width(deleted));
+    let room = ui.available_width() - counts_width;
+
+    let full = format!("{}/{}", tab.repo_name, tab.source.file_path());
+    let path = shorten_path(&full, |text| width(text) <= room);
+    let subtitle = format!("({})", tab.subtitle);
+    let subtitle_fits = width(&path) + width(&subtitle) <= room;
+
+    let path_label = RichText::new(path).small().color(theme::TEXT_PRIMARY);
+    ui.scope(|ui| {
+        ui.set_max_width(room.max(0.0));
+        ui.add(
+            Label::new(path_label)
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(format!("{full} {subtitle}"));
+    });
+    if subtitle_fits {
+        ui.label(RichText::new(subtitle).small().color(theme::TEXT_MUTED));
+    }
+    if let Some((added, deleted)) = counts {
+        for (text, color) in [
+            (added, theme::STATUS_ADDED),
+            (deleted, theme::STATUS_DELETED),
+        ] {
+            ui.label(RichText::new(text).small().monospace().color(color));
+        }
+    }
+}
+
+/// Drops folders from the start of a path until it fits; the file name always stays.
+fn shorten_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    let full = parts.join(" / ");
+    if fits(&full) {
+        return full;
+    }
+    (1..parts.len())
+        .map(|dropped| format!("… / {}", parts[dropped..].join(" / ")))
+        .find(|text| fits(text))
+        .unwrap_or_else(|| parts[parts.len() - 1].to_owned())
+}
+
+fn show_tab_actions(
+    ui: &mut Ui,
+    idx: usize,
+    tab: &mut OpenTab,
+    too_narrow_for_split: bool,
+    commands: &mut Vec<UiCommand>,
+) {
+    let split_diff = tab.split_diff;
+    // Quick Git action buttons for working-tree / staged tabs
+    match &tab.source {
+        DiffSource::Unstaged { path } | DiffSource::Untracked { path } => {
+            let is_untracked = matches!(tab.source, DiffSource::Untracked { .. });
+            if ui
+                .button(
+                    RichText::new("Discard")
+                        .small()
+                        .color(theme::STATUS_DELETED),
+                )
+                .clicked()
+            {
+                commands.push(UiCommand::RequestDiscard {
+                    repo_root: tab.repo_root.clone(),
+                    change: FileChange {
+                        path: path.clone(),
+                        orig_path: None,
+                        status: if is_untracked {
+                            ChangeKind::Untracked
+                        } else {
+                            ChangeKind::Modified
+                        },
+                        staged: false,
+                    },
+                });
+            }
+            if ui
+                .button(RichText::new("Stage").small().color(theme::STATUS_ADDED))
+                .clicked()
+            {
+                commands.push(UiCommand::RunAction {
+                    repo_root: tab.repo_root.clone(),
+                    action: GitActionKind::StageFile(path.clone()),
+                });
+            }
+        }
+        DiffSource::Staged { path, orig_path } => {
+            if ui.button(RichText::new("Unstage").small()).clicked() {
+                commands.push(UiCommand::RunAction {
+                    repo_root: tab.repo_root.clone(),
+                    action: GitActionKind::UnstageFile {
+                        path: path.clone(),
+                        orig_path: orig_path.clone(),
+                    },
+                });
+            }
+        }
+        DiffSource::CommitFile { .. }
+        | DiffSource::WorkingFile { .. }
+        | DiffSource::LooseFile { .. } => {}
+    }
+
+    // Mode toggle: Split | Inline | Edit | Preview
+    if tab.markdown_source().is_some()
+        && ui
+            .selectable_label(
+                tab.mode == TabMode::Preview,
+                RichText::new("Preview").small(),
+            )
+            .on_hover_text("Rendered Markdown, including unsaved edits")
+            .clicked()
+    {
+        tab.mode = TabMode::Preview;
+    }
+    if tab.editor.is_some() {
+        if ui
+            .selectable_label(tab.mode == TabMode::Edit, RichText::new("Edit").small())
+            .clicked()
+        {
+            tab.mode = TabMode::Edit;
+        }
+    } else if tab.source.is_working_tree_editable()
+        && tab
+            .doc
+            .as_ref()
+            .is_some_and(|d| !d.is_valid_utf8 && !d.is_binary && !d.is_too_large)
+    {
+        ui.label(
+            RichText::new("Non-UTF8 (read-only)")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
+    }
+
+    if ui
+        .selectable_label(
+            tab.mode == TabMode::Diff && !split_diff,
+            RichText::new("Inline").small(),
+        )
+        .clicked()
+    {
+        tab.mode = TabMode::Diff;
+        commands.push(UiCommand::SetSplitDiff(false));
+    }
+    let split_label = egui::Button::selectable(
+        tab.mode == TabMode::Diff && split_diff,
+        RichText::new("Split").small(),
+    );
+    if ui
+        .add_enabled(!too_narrow_for_split, split_label)
+        .on_disabled_hover_text("This side is too narrow for a split diff")
+        .clicked()
+    {
+        tab.mode = TabMode::Diff;
+        commands.push(UiCommand::SetSplitDiff(true));
+    }
+
+    if tab.mode == TabMode::Diff {
+        if ui
+            .button(RichText::new("Find").small())
+            .on_hover_text("Find in diff (Ctrl+F)")
+            .clicked()
+        {
+            tab.search_open = !tab.search_open;
+        }
+
+        let has_hunks = tab.doc.as_ref().is_some_and(|doc| {
+            if split_diff {
+                !doc.hunk_starts.is_empty()
+            } else {
+                !doc.inline_hunk_starts.is_empty()
+            }
+        });
+        if has_hunks {
+            if ui
+                .button(RichText::new("Next").small())
+                .on_hover_text("Next change hunk (Alt+Down)")
+                .clicked()
+            {
+                tab.step_hunk(true);
+            }
+            if ui
+                .button(RichText::new("Prev").small())
+                .on_hover_text("Previous change hunk (Alt+Up)")
+                .clicked()
+            {
+                tab.step_hunk(false);
+            }
+        }
+    } else if tab.is_dirty() && ui.button(RichText::new("Save").small()).clicked() {
+        commands.push(UiCommand::SaveTab(idx));
+    }
 }
 
 /// Rendered Markdown of the tab. Relative image paths resolve against the file's
@@ -1408,5 +1463,14 @@ mod tests {
         tab.show_split(false);
         assert_eq!(tab.current_hunk, 0);
         assert_eq!(tab.search_matches, vec![3], "the line moved down one row");
+    }
+
+    #[test]
+    fn a_long_path_loses_its_first_folders_and_never_the_file_name() {
+        let up_to = |max: usize| move |text: &str| text.chars().count() <= max;
+        let path = "demo/src/ui/panes.rs";
+        assert_eq!(shorten_path(path, up_to(40)), "demo / src / ui / panes.rs");
+        assert_eq!(shorten_path(path, up_to(20)), "… / ui / panes.rs");
+        assert_eq!(shorten_path(path, up_to(3)), "panes.rs");
     }
 }

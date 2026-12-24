@@ -1,4 +1,4 @@
-use egui::{Align, Frame, Layout, Margin, RichText, Ui};
+use egui::{Align, Frame, Label, Layout, Margin, RichText, Ui};
 use gitdeck::herdr::model::Terminal;
 
 use crate::dictation_ui::DictationBadge;
@@ -54,82 +54,103 @@ pub fn show_agent_tab(
     }
 }
 
+/// Rename, kill and the like: a row of buttons, or a menu when there is no room.
+fn show_secondary_actions(
+    ui: &mut Ui,
+    agent: &AgentTabState,
+    is_shell: bool,
+    commands: &mut Vec<UiCommand>,
+) {
+    let live = !agent.finished;
+    let address = || agent.address.clone();
+    let rename = ui
+        .add_enabled(live, egui::Button::new("Rename"))
+        .on_hover_text("Name this tab; the agent can too, with hc label");
+    if rename.clicked() {
+        commands.push(UiCommand::RenameTerminal(address()));
+    }
+    let kill = ui
+        .add_enabled(live, egui::Button::new("Kill"))
+        .on_hover_text("End it and remove its terminal from Herdr");
+    if kill.clicked() {
+        commands.push(UiCommand::ConfirmKill(address()));
+    }
+    let attach = ui
+        .add_enabled(live, egui::Button::new("Attach images"))
+        .on_hover_text("Choose images; their paths are pasted for the agent");
+    if attach.clicked() {
+        commands.push(UiCommand::AttachImages(address()));
+    }
+    if !is_shell && ui.button("Open in Herdr").clicked() {
+        commands.push(UiCommand::AgentFocusInHerdr(address()));
+    }
+}
+
+fn show_agent_actions(
+    ui: &mut Ui,
+    agent: &AgentTabState,
+    is_shell: bool,
+    commands: &mut Vec<UiCommand>,
+) {
+    const ALL_BUTTONS_WIDTH: f32 = 640.0;
+    if ui.available_width() < ALL_BUTTONS_WIDTH {
+        ui.menu_button("⋯", |ui| {
+            show_secondary_actions(ui, agent, is_shell, commands);
+        });
+    } else {
+        show_secondary_actions(ui, agent, is_shell, commands);
+    }
+    let dictate_label = if agent.dictation.is_some() {
+        "■ Stop"
+    } else {
+        "🎤 Dictate"
+    };
+    let dictate = ui
+        .add_enabled(!agent.finished, egui::Button::new(dictate_label))
+        .on_hover_text("Speak and the text is typed here, without sending it (Ctrl+Shift+Space)");
+    if dictate.clicked() {
+        commands.push(UiCommand::ToggleDictation(agent.address.clone()));
+    }
+    if let Some(badge) = agent.dictation {
+        ui.label(RichText::new(badge.label()).small().color(theme::ACCENT));
+    }
+    if ui
+        .add_enabled(!agent.finished, egui::Button::new("Interrupt"))
+        .clicked()
+    {
+        commands.push(UiCommand::AgentInterrupt(agent.address.clone()));
+    }
+}
+
 fn show_agent_header(
     ui: &mut Ui,
     agent: &AgentTabState,
     terminal: Option<&Terminal>,
     commands: &mut Vec<UiCommand>,
 ) {
-    let address = agent.address.clone();
+    let is_shell = terminal.is_some_and(Terminal::is_gitdeck_shell);
+    let (name, state) = match terminal {
+        Some(t) => (t.display_name(), Some(t.agent_state())),
+        None => (agent.address.as_str(), None),
+    };
+    let state_label = match (agent.finished, state) {
+        (true, _) => Some(("finished", theme::TEXT_MUTED)),
+        (false, Some(state)) => Some((
+            theme::agent_state_label(state),
+            theme::agent_state_color(state),
+        )),
+        (false, None) => None,
+    };
     ui.horizontal(|ui| {
-        let (name, state) = match terminal {
-            Some(t) => (t.display_name().to_owned(), Some(t.agent_state())),
-            None => (address.clone(), None),
-        };
-        ui.label(
-            RichText::new(name)
-                .strong()
-                .size(14.0)
-                .color(theme::TEXT_BRIGHT),
-        );
-        match (agent.finished, state) {
-            (true, _) => {
-                ui.label(RichText::new("finished").small().color(theme::TEXT_MUTED));
-            }
-            (false, Some(state)) => {
-                ui.label(
-                    RichText::new(theme::agent_state_label(state))
-                        .small()
-                        .color(theme::agent_state_color(state)),
-                );
-            }
-            (false, None) => {}
-        }
-        let is_shell = terminal.is_some_and(Terminal::is_gitdeck_shell);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let rename = ui
-                .add_enabled(!agent.finished, egui::Button::new("Rename"))
-                .on_hover_text("Name this tab; the agent can too, with hc label");
-            if rename.clicked() {
-                commands.push(UiCommand::RenameTerminal(address.clone()));
+            show_agent_actions(ui, agent, is_shell, commands);
+            if let Some((text, color)) = state_label {
+                ui.label(RichText::new(text).small().color(color));
             }
-            let kill = ui
-                .add_enabled(!agent.finished, egui::Button::new("Kill"))
-                .on_hover_text("End it and remove its terminal from Herdr");
-            if kill.clicked() {
-                commands.push(UiCommand::ConfirmKill(address.clone()));
-            }
-            let dictate_label = if agent.dictation.is_some() {
-                "■ Stop"
-            } else {
-                "🎤 Dictate"
-            };
-            let dictate = ui
-                .add_enabled(!agent.finished, egui::Button::new(dictate_label))
-                .on_hover_text(
-                    "Speak and the text is typed here, without sending it (Ctrl+Shift+Space)",
-                );
-            if dictate.clicked() {
-                commands.push(UiCommand::ToggleDictation(address.clone()));
-            }
-            if let Some(badge) = agent.dictation {
-                ui.label(RichText::new(badge.label()).small().color(theme::ACCENT));
-            }
-            let attach = ui
-                .add_enabled(!agent.finished, egui::Button::new("Attach images"))
-                .on_hover_text("Choose images; their paths are pasted for the agent");
-            if attach.clicked() {
-                commands.push(UiCommand::AttachImages(address.clone()));
-            }
-            if !is_shell && ui.button("Open in Herdr").clicked() {
-                commands.push(UiCommand::AgentFocusInHerdr(address.clone()));
-            }
-            if ui
-                .add_enabled(!agent.finished, egui::Button::new("Interrupt"))
-                .clicked()
-            {
-                commands.push(UiCommand::AgentInterrupt(address.clone()));
-            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = RichText::new(name).strong().size(14.0);
+                ui.add(Label::new(name.color(theme::TEXT_BRIGHT)).truncate());
+            });
         });
     });
     let Some(t) = terminal else {
@@ -143,11 +164,8 @@ fn show_agent_header(
         facts.push(format!("turn {}", t.turn));
     }
     facts.push(t.address.clone());
-    ui.label(
-        RichText::new(facts.join(" · "))
-            .small()
-            .color(theme::TEXT_MUTED),
-    );
+    let facts = RichText::new(facts.join(" · ")).small();
+    ui.add(Label::new(facts.color(theme::TEXT_MUTED)).truncate());
     if let Some(status) = &t.status {
         let mut parts: Vec<String> = Vec::new();
         if let Some(kind) = status.kind.as_deref().filter(|k| !k.is_empty()) {
@@ -160,11 +178,9 @@ fn show_agent_header(
             parts.push(format!("{progress}%"));
         }
         if !parts.is_empty() {
-            ui.label(
-                RichText::new(parts.join(" · "))
-                    .small()
-                    .color(theme::agent_state_color(t.agent_state())),
-            );
+            let status = RichText::new(parts.join(" · ")).small();
+            let color = theme::agent_state_color(t.agent_state());
+            ui.add(Label::new(status.color(color)).truncate());
         }
     }
 }

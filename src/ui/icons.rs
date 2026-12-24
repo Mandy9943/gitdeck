@@ -20,6 +20,7 @@ pub enum Glyph {
     Folder,
     Terminal,
     Branch,
+    Sidebar,
 }
 
 pub fn paint_file_icon(ui: &mut Ui, path: &str) {
@@ -496,6 +497,12 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
             painter.line(tab.to_vec(), s);
             let body = Rect::from_min_max(pos2(c.x - w, c.y - h + 1.5), pos2(c.x + w, c.y + h));
             painter.rect_stroke(body, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        }
+        Glyph::Sidebar => {
+            let half = vec2(rect.width() * 0.45, rect.height() * 0.36);
+            let frame = Rect::from_center_size(c, half * 2.0);
+            painter.rect_stroke(frame, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.vline(c.x - half.x * 0.35, frame.y_range(), s);
         }
         Glyph::Terminal => {
             let h = (rect.height() * 0.3).max(3.0);
