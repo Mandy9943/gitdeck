@@ -1,13 +1,13 @@
 //! Reads `docker ps` in the background and runs container actions off the UI thread.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::Context;
 use gitdeck::docker::{self, Action, Group, Image, Target};
+use gitdeck::process::{RunError, run_with_timeout};
 
 /// While the Containers panel is open; otherwise only the status bar count needs it.
 const POLL_SHOWN: Duration = Duration::from_secs(3);
@@ -127,46 +127,20 @@ fn snapshot() -> Result<Snapshot, String> {
 }
 
 fn docker_cmd(args: &[String], timeout: Duration) -> Result<String, String> {
-    run_with_timeout("docker", args, timeout)
+    run_program("docker", args, timeout)
 }
 
-/// Runs `program` and kills it after `timeout`. Its output is read on other threads,
-/// so a large listing cannot fill the pipe and stall it.
-fn run_with_timeout(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("`{program}` is not available: {e}"))?;
-    let drain = |mut pipe: Box<dyn Read + Send>| {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.read_to_string(&mut text);
-            text
-        })
-    };
-    let stdout = drain(Box::new(child.stdout.take().expect("piped stdout")));
-    let stderr = drain(Box::new(child.stderr.take().expect("piped stderr")));
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "`{program}` did not answer in {}s",
-                    timeout.as_secs()
-                ));
+fn run_program(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+    let output =
+        run_with_timeout(Command::new(program).args(args), None, timeout).map_err(|e| match e {
+            RunError::Start(e) => format!("`{program}` is not available: {e}"),
+            RunError::TimedOut => {
+                format!("`{program}` did not answer in {}s", timeout.as_secs())
             }
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let out = stdout.join().unwrap_or_default();
-    let err = stderr.join().unwrap_or_default();
+        })?;
+    let status = output.status;
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    let err = String::from_utf8_lossy(&output.stderr);
     if status.success() {
         return Ok(out);
     }
@@ -188,16 +162,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_command_that_hangs_is_killed_at_the_deadline() {
-        let started = Instant::now();
-        let result = run_with_timeout("sleep", &["5".to_owned()], Duration::from_millis(200));
-        assert!(result.unwrap_err().contains("did not answer"));
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
     fn a_failure_without_stderr_still_says_something() {
-        let err = run_with_timeout("false", &[], Duration::from_secs(5)).unwrap_err();
+        let err = run_program("false", &[], Duration::from_secs(5)).unwrap_err();
         assert!(err.contains("failed"), "{err}");
     }
 }
