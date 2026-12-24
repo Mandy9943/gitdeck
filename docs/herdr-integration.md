@@ -64,8 +64,8 @@ Campos de `Terminal` que leemos: `address`, `name`, `title`, `cwd`,
 Un agente que tenés abierto en una pestaña de GitDeck puede lanzar otros con
 `hc run` (por ejemplo `hc run --outlive-parent claude "tarea"` en la carpeta del
 repo). hc guarda quién lo lanzó en `parent`; cuando aparece un agente nuevo cuyo
-`parent` tiene pestaña en GitDeck, GitDeck le abre una pestaña justo al lado (sin
-quitarte la que estás mirando). No hace falta `herdr-app` ni la ventana de Herdr.
+`parent` tiene pestaña en GitDeck, GitDeck le abre una pestaña justo al lado, en
+el mismo lado de la ventana que su padre (sin quitarte la que estás mirando). No hace falta `herdr-app` ni la ventana de Herdr.
 Con `--no-parent` (o si `hc` no sabe desde qué terminal lo llamaron, porque
 falta `HC_TERMINAL_ID`) el vínculo se pierde y no se abre nada: `hc ls --json`
 muestra el `parent` de cada terminal. Se decide por `created_ms`: solo se abren
@@ -87,7 +87,8 @@ Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Event
   Programas que no reportan → `status: null`.
 - Convención `herdr.seen=<turn>` (`herdr-app/docs/labels.md`): "terminado" si
   `turn > herdr.seen`; escribirlo solo para subirlo, una vez por turno, cuando el
-  agente está realmente a la vista. GitDeck no escribe ningún otro label.
+  agente está realmente a la vista: en pantalla en cualquiera de los dos lados y
+  con la ventana en foco, aunque el teclado esté en el otro lado. GitDeck no escribe ningún otro label.
 - **Carpeta del workspace como raíz.** Además de los repos, la carpeta abierta en
   GitDeck es una raíz más: un agente orquestador corriendo en la carpeta padre (que
   no es repo) aparece en la tarjeta del workspace, arriba de los repos. El modal de

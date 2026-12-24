@@ -254,7 +254,7 @@ fn show_tab_body(
 }
 
 pub fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiCommand>) {
-    ui.centered_and_justified(|ui| {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(24.0);
             ui.label(
@@ -337,7 +337,20 @@ fn show_shortcuts_card(ui: &mut Ui) {
                     ("Ctrl+W", "Close active tab"),
                     (
                         "Ctrl+Shift+W",
-                        "Close all tabs (right-click a tab for more)",
+                        "Close all tabs on this side (right-click a tab for more)",
+                    ),
+                    (
+                        "Ctrl+Tab / Ctrl+Shift+Tab",
+                        "Next / previous tab on this side",
+                    ),
+                    ("Ctrl+1 / Ctrl+2", "Go to the left / right side"),
+                    ("Ctrl+Shift+M", "Move the tab to the other side"),
+                    ("Ctrl+Shift+Enter", "Maximize this side, or show both again"),
+                    ("Ctrl+Shift+A", "Go to the next agent that needs you"),
+                    ("Ctrl+Shift+B", "Show or hide the sidebar"),
+                    (
+                        "Ctrl+Shift+Space",
+                        "Start or stop dictating to the agent on screen",
                     ),
                     ("Ctrl+H", "Show or hide the History panel"),
                     ("Ctrl+Shift+T", "New terminal in the active repository"),

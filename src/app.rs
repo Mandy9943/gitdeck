@@ -658,7 +658,7 @@ impl GitDeckApp {
                             ui.add_space(10.0);
                             ui.label(
                                 RichText::new(
-                                    "ctrl+r refresh · ctrl+f find · ctrl+h history · alt+↓/↑ hunk · ctrl+w close",
+                                    "ctrl+tab next tab · ctrl+1/2 side · ctrl+shift+a next agent · ctrl+f find · ctrl+w close",
                                 )
                                 .small()
                                 .color(theme::TEXT_MUTED),

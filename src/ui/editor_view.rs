@@ -111,7 +111,7 @@ pub fn show_editor_view(
                                 );
                             });
 
-                        let avail_w = ui.available_width().max(300.0);
+                        let avail_w = ui.available_width().max(200.0);
                         let cache = &mut editor.cache;
                         let text_buf = &mut editor.text;
                         let mut layouter =
