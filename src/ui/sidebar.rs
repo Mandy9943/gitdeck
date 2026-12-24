@@ -481,7 +481,7 @@ fn show_agent_badge(ui: &mut Ui, agents: &[Terminal]) {
 }
 
 /// Every agent in one list, most urgent first, named by where it works.
-fn agents_overview<'a>(
+pub(crate) fn agents_overview<'a>(
     repos: &[RepoUiState],
     workspace: Option<&Path>,
     agents: &'a HashMap<PathBuf, Vec<Terminal>>,

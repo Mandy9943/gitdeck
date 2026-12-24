@@ -20,6 +20,7 @@ pub struct AppConfig {
     /// Share of the central area that the left side takes, when both are shown.
     pub pane_split: f32,
     pub font_size: f32,
+    pub sidebar_visible: bool,
     pub sidebar_width: f32,
     pub history_height: f32,
     pub history_visible: bool,
@@ -76,6 +77,7 @@ impl Default for AppConfig {
             split_diff: true,
             pane_split: 0.5,
             font_size: 13.0,
+            sidebar_visible: true,
             sidebar_width: 360.0,
             history_height: 260.0,
             history_visible: true,

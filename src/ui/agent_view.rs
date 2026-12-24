@@ -4,7 +4,7 @@ use gitdeck::herdr::model::Terminal;
 use crate::dictation_ui::DictationBadge;
 use crate::theme;
 use crate::ui::UiCommand;
-use crate::ui::agent_term::{TermState, show_terminal, take_dictation_toggle};
+use crate::ui::agent_term::{TermState, show_terminal};
 
 pub struct AgentTabState {
     pub address: String,
@@ -51,9 +51,6 @@ pub fn show_agent_tab(
     show_terminal(ui, &mut agent.term, &agent.address, font_size);
     if let Some(path) = agent.term.take_clicked_path() {
         commands.push(UiCommand::OpenPath(path));
-    }
-    if take_dictation_toggle(ui.ctx()) && !agent.finished {
-        commands.push(UiCommand::ToggleDictation(agent.address.clone()));
     }
 }
 

@@ -53,6 +53,10 @@ impl GitDeckApp {
                     self.config.history_visible = !self.config.history_visible;
                     self.config.save();
                 }
+                UiCommand::ToggleSidebar => {
+                    self.config.sidebar_visible = !self.config.sidebar_visible;
+                    self.config.save();
+                }
                 UiCommand::AttachImages(address) => {
                     self.worker.send(WorkerRequest::PickImages { address });
                 }

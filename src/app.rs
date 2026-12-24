@@ -2,6 +2,7 @@ mod agents;
 mod commands;
 mod dictation;
 pub mod panes;
+mod shortcuts;
 mod tabs;
 mod worker_events;
 
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::CreationContext;
-use egui::{Align, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke};
+use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke};
 
 use gitdeck::herdr::model::{AgentState, ChildTabs, Terminal, agents_by_repo};
 
@@ -501,87 +502,6 @@ impl GitDeckApp {
         }
     }
 
-    fn handle_shortcuts(&mut self, ctx: &egui::Context, commands: &mut Vec<UiCommand>) {
-        // A focused agent terminal gets ctrl+w, ctrl+r and the rest as keys of its own.
-        let terminal_focused = agent_term::take_terminal_focus(ctx);
-        if self.modal.is_some() || terminal_focused {
-            return;
-        }
-
-        let ctrl_h = ctx
-            .input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H));
-        if ctrl_h {
-            commands.push(UiCommand::ToggleHistory);
-        }
-        // Ctrl+Shift+T rather than Ctrl+`: the backtick is a dead key on Spanish layouts.
-        // key_pressed counts auto-repeat; holding the keys must open one shell, not many.
-        let new_terminal = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: Key::T, pressed: true, repeat: false, modifiers, .. }
-                    if modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT))
-            })
-        });
-        let dictate = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
-                    if agent_term::is_dictation_toggle(*key, *modifiers))
-            })
-        });
-        if dictate && let Some(address) = self.active_agent_address() {
-            commands.push(UiCommand::ToggleDictation(address.to_owned()));
-        }
-        if new_terminal
-            && let Some(folder) = self
-                .active_repo_root
-                .clone()
-                .or_else(|| self.workspace.clone())
-        {
-            commands.push(UiCommand::NewTerminal(folder));
-        }
-        let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
-            // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.
-            let ctrl_any_w =
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::W);
-            (
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::R),
-                ctrl_any_w && !i.modifiers.shift,
-                ctrl_any_w && i.modifiers.shift,
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::S),
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::F),
-                i.modifiers.matches_logically(Modifiers::ALT) && i.key_pressed(Key::ArrowDown),
-                i.modifiers.matches_logically(Modifiers::ALT) && i.key_pressed(Key::ArrowUp),
-            )
-        });
-
-        if ctrl_r {
-            commands.push(UiCommand::RefreshAll);
-        }
-        if ctrl_w && let Some(idx) = self.focused_idx() {
-            commands.push(UiCommand::CloseTab(idx));
-        }
-        if ctrl_shift_w && !self.tabs.is_empty() {
-            commands.push(UiCommand::CloseTabs(self.panes.focused(), TabScope::All));
-        }
-        if ctrl_s
-            && let Some(idx) = self.focused_idx()
-            && self.tabs.get(idx).is_some_and(|t| t.is_dirty())
-        {
-            commands.push(UiCommand::SaveTab(idx));
-        }
-        if ctrl_f
-            && let Some(idx) = self.focused_idx()
-            && let Some(tab) = self.tabs.get_mut(idx)
-        {
-            tab.search_open = !tab.search_open;
-        }
-        if (alt_down || alt_up)
-            && let Some(idx) = self.focused_idx()
-            && let Some(tab) = self.tabs.get_mut(idx)
-        {
-            tab.step_hunk(alt_down);
-        }
-    }
-
     fn show_status_bar(&mut self, ui: &mut egui::Ui, commands: &mut Vec<UiCommand>) {
         if let Some(toast) = &self.toast {
             let now = Instant::now();
@@ -831,18 +751,20 @@ impl eframe::App for GitDeckApp {
 
         self.show_status_bar(ui, &mut commands);
 
-        sidebar::show_sidebar(
-            ui,
-            self.workspace.as_deref(),
-            &self.workspace_files,
-            &mut self.repos,
-            self.active_repo_root.as_deref(),
-            &mut self.only_changed_repos,
-            &mut self.config.sidebar_width,
-            &self.herdr_agents,
-            self.config.containers_view.then_some(&self.docker_view),
-            &mut commands,
-        );
+        if self.config.sidebar_visible {
+            sidebar::show_sidebar(
+                ui,
+                self.workspace.as_deref(),
+                &self.workspace_files,
+                &mut self.repos,
+                self.active_repo_root.as_deref(),
+                &mut self.only_changed_repos,
+                &mut self.config.sidebar_width,
+                &self.herdr_agents,
+                self.config.containers_view.then_some(&self.docker_view),
+                &mut commands,
+            );
+        }
 
         if self.config.history_visible {
             graph::show_history_dock(

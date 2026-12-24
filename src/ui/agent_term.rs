@@ -99,7 +99,6 @@ const PAD: f32 = 6.0;
 const RETRY: Duration = Duration::from_secs(2);
 /// Remembered across frames so app shortcuts (ctrl+w, ctrl+r…) leave the terminal's keys alone.
 const FOCUS_FLAG: &str = "agent_terminal_focused";
-const DICTATION_FLAG: &str = "agent_terminal_dictation_toggle";
 /// How long "Copied" stays in the corner after a copy.
 const COPIED_NOTE: Duration = Duration::from_millis(1500);
 const SELECTION_BG: Color32 = Color32::from_rgb(0x2E, 0x5A, 0x3C);
@@ -163,17 +162,6 @@ impl TermState {
 /// drawn again this frame sets it back, so leaving the agent tab frees the shortcuts.
 pub fn take_terminal_focus(ctx: &Context) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(Id::unique(FOCUS_FLAG)))
-        .unwrap_or(false)
-}
-
-/// Ctrl+Shift+Space toggles dictation instead of reaching the agent.
-pub fn is_dictation_toggle(key: Key, modifiers: Modifiers) -> bool {
-    key == Key::Space && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
-}
-
-/// Whether the focused terminal swallowed the dictation shortcut this frame.
-pub fn take_dictation_toggle(ctx: &Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(Id::unique(DICTATION_FLAG)))
         .unwrap_or(false)
 }
 
@@ -394,7 +382,6 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
         )
     };
     let mut scroll = None;
-    let mut toggle_dictation = false;
     let mut bytes = Vec::new();
     let mut copy = false;
     ui.input(|i| {
@@ -414,13 +401,6 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
                 Event::Key {
                     key,
                     pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } if is_dictation_toggle(*key, *modifiers) => toggle_dictation |= !repeat,
-                Event::Key {
-                    key,
-                    pressed: true,
                     modifiers,
                     ..
                 } => {
@@ -436,10 +416,6 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
             }
         }
     });
-    if toggle_dictation {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(Id::unique(DICTATION_FLAG), true));
-    }
     if copy && let Some(sel) = term.selection {
         let text = selection_text(session.view().parser.screen(), sel);
         ui.ctx().copy_text(text);
@@ -963,15 +939,6 @@ mod tests {
         assert_eq!(to(Key::PageDown, Modifiers::SHIFT), Some(10));
         assert_eq!(to(Key::End, Modifiers::SHIFT), Some(0));
         assert_eq!(to(Key::PageUp, Modifiers::NONE), None, "the program's key");
-    }
-
-    #[test]
-    fn only_ctrl_shift_space_toggles_dictation() {
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert!(is_dictation_toggle(Key::Space, ctrl_shift));
-        assert!(!is_dictation_toggle(Key::Space, Modifiers::COMMAND));
-        assert!(!is_dictation_toggle(Key::Space, Modifiers::NONE));
-        assert!(!is_dictation_toggle(Key::Escape, ctrl_shift));
     }
 
     #[test]

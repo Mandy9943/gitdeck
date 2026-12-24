@@ -115,6 +115,20 @@ impl GitDeckApp {
             .collect()
     }
 
+    pub(super) fn show_next_agent(&mut self) {
+        let agents =
+            sidebar::agents_overview(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
+        let order: Vec<(&str, AgentState)> = agents
+            .iter()
+            .map(|(t, _)| (t.address.as_str(), t.agent_state()))
+            .collect();
+        let next = next_agent(&order, self.active_agent_address()).map(str::to_owned);
+        match next {
+            Some(address) => self.open_agent_tab(address),
+            None => self.push_toast("No other agent needs you".to_owned(), None, false),
+        }
+    }
+
     /// An agent on screen in the focused window counts as seen.
     pub(super) fn mark_visible_agents_seen(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.focused) {
@@ -253,5 +267,50 @@ impl GitDeckApp {
             ),
             ConnState::Denied => ("Herdr ● access denied".to_owned(), theme::STATUS_MODIFIED),
         }
+    }
+}
+
+/// The agent after `current` that needs the user or, when there is none, that finished
+/// without being seen.
+fn next_agent<'a>(order: &[(&'a str, AgentState)], current: Option<&str>) -> Option<&'a str> {
+    let start = order
+        .iter()
+        .position(|(address, _)| Some(*address) == current)
+        .map_or(0, |at| at + 1);
+    let others = || {
+        order[start..]
+            .iter()
+            .chain(&order[..start])
+            .filter(|(address, _)| Some(*address) != current)
+    };
+    [AgentState::NeedsYou, AgentState::Done]
+        .into_iter()
+        .find_map(|wanted| others().find(|(_, state)| *state == wanted))
+        .map(|(address, _)| *address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_agent_goes_round_those_that_need_you_then_the_unseen_ones() {
+        use AgentState::{Done, NeedsYou, Working};
+        let order = [
+            ("a", NeedsYou),
+            ("b", NeedsYou),
+            ("w", Working),
+            ("d", Done),
+        ];
+        assert_eq!(next_agent(&order, None), Some("a"));
+        assert_eq!(next_agent(&order, Some("a")), Some("b"));
+        assert_eq!(next_agent(&order, Some("b")), Some("a"));
+        assert_eq!(next_agent(&order, Some("w")), Some("a"));
+        assert_eq!(
+            next_agent(&order[1..], Some("b")),
+            Some("d"),
+            "already on the only one that needs you"
+        );
+        assert_eq!(next_agent(&order[2..3], None), None);
     }
 }

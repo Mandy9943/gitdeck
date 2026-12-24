@@ -70,6 +70,7 @@ pub enum UiCommand {
     /// Pick image files and paste their paths into this agent.
     AttachImages(String),
     ToggleHistory,
+    ToggleSidebar,
     AgentFocusInHerdr(String),
     /// A shell in this folder, in a new tab.
     NewTerminal(PathBuf),

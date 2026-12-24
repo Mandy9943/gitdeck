@@ -1,7 +1,5 @@
 //! Which tab each side shows and which side has the focus. The tabs of both sides live
 //! in one list; the order within a side is their order in that list.
-// Moving and maximizing get their shortcuts later in this branch.
-#![allow(dead_code)]
 
 use crate::ui::{OpenTab, Side, TabScope};
 
