@@ -63,6 +63,7 @@ impl GitDeckApp {
         model_dir: PathBuf,
         ctx: &egui::Context,
     ) {
+        self.config.reload_replacements();
         let service = self.dictation.get_or_insert_with(|| {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gitdeck"));
             let mut service = DictationService::new(exe, model_dir);

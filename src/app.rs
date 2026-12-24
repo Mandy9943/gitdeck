@@ -789,6 +789,9 @@ impl eframe::App for GitDeckApp {
         self.poll_agent_activity(&ctx, focused);
         self.tick_agent_tab(&ctx);
         self.tick_dictation(&ctx);
+        if let Some(notice) = self.config.notice.take() {
+            self.push_toast(notice.clone(), Some(notice), true);
+        }
 
         let mut commands = Vec::new();
         self.handle_shortcuts(&ctx, &mut commands);

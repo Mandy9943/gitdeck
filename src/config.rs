@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitdeck::herdr::herdr_app::DEFAULT_AGENT_PROMPT;
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,42 @@ pub struct AppConfig {
     /// Project folder -> text added under the global prompt for its agents.
     pub project_agent_prompts: HashMap<String, String>,
     /// Phrase -> its correction in dictated text, on top of the built-in ones.
+    /// Edited by hand in the file, so the copy on disk always wins over this one.
     pub dictation_replacements: Vec<(String, String)>,
+    /// Something about the settings file the user has to know; the app shows and clears it.
+    #[serde(skip)]
+    pub notice: Option<String>,
+    /// The file could not be read or backed up; saving would destroy what it holds.
+    #[serde(skip)]
+    keep_file: bool,
+}
+
+enum StoredConfig {
+    Missing,
+    Valid(Box<AppConfig>),
+    /// Not valid settings; the untouched original was moved here.
+    BackedUp(PathBuf),
+    /// Unreadable, or invalid and impossible to move.
+    Unsafe(String),
+}
+
+fn read_stored(path: &Path) -> StoredConfig {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == ErrorKind::NotFound => return StoredConfig::Missing,
+        Err(e) => return StoredConfig::Unsafe(e.to_string()),
+    };
+    if let Ok(cfg) = serde_json::from_slice(&raw) {
+        return StoredConfig::Valid(Box::new(cfg));
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = path.with_extension(format!("invalid-{secs}.json"));
+    match fs::rename(path, &backup) {
+        Ok(()) => StoredConfig::BackedUp(backup),
+        Err(e) => StoredConfig::Unsafe(e.to_string()),
+    }
 }
 
 impl Default for AppConfig {
@@ -43,6 +80,8 @@ impl Default for AppConfig {
             agent_prompt: None,
             project_agent_prompts: HashMap::new(),
             dictation_replacements: Vec::new(),
+            notice: None,
+            keep_file: false,
         }
     }
 }
@@ -56,27 +95,85 @@ impl AppConfig {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return Self::default();
+        Self::load_from(&path)
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let mut cfg = match read_stored(path) {
+            StoredConfig::Missing => Self::default(),
+            StoredConfig::Valid(cfg) => *cfg,
+            StoredConfig::BackedUp(backup) => Self {
+                notice: Some(format!(
+                    "Settings file is not valid; using defaults. Yours is in {}",
+                    backup.display()
+                )),
+                ..Self::default()
+            },
+            StoredConfig::Unsafe(err) => Self {
+                notice: Some(format!(
+                    "Settings could not be read and will not be saved: {err}"
+                )),
+                keep_file: true,
+                ..Self::default()
+            },
         };
-        let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
         cfg.font_size = cfg.font_size.clamp(10.0, 22.0);
         cfg.sidebar_width = cfg.sidebar_width.clamp(220.0, 720.0);
         cfg.history_height = cfg.history_height.clamp(120.0, 600.0);
         cfg
     }
 
-    pub fn save(&self) {
-        let Some(path) = Self::config_path() else {
+    pub fn save(&mut self) {
+        if let Some(path) = Self::config_path() {
+            self.save_to(&path);
+        }
+    }
+
+    fn save_to(&mut self, path: &Path) {
+        self.sync_from_file(path);
+        if self.keep_file {
             return;
-        };
+        }
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &path).is_err() {
+            if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
                 let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    /// Picks up the dictation replacements edited in the file while the app is open. An
+    /// edit that is not valid yet is left alone.
+    pub fn reload_replacements(&mut self) {
+        let stored = Self::config_path()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok());
+        if let Some(stored) = stored {
+            self.dictation_replacements = stored.dictation_replacements;
+        }
+    }
+
+    fn sync_from_file(&mut self, path: &Path) {
+        if self.keep_file {
+            return;
+        }
+        match read_stored(path) {
+            StoredConfig::Missing => {}
+            StoredConfig::Valid(stored) => {
+                self.dictation_replacements = stored.dictation_replacements;
+            }
+            StoredConfig::BackedUp(backup) => {
+                self.notice = Some(format!(
+                    "The settings file had an error and was replaced. Your edit is in {}",
+                    backup.display()
+                ));
+            }
+            StoredConfig::Unsafe(err) => {
+                self.notice = Some(format!("Settings were not saved: {err}"));
+                self.keep_file = true;
             }
         }
     }
@@ -175,5 +272,66 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.set_agent_prompts(Path::new("/w"), DEFAULT_AGENT_PROMPT, "");
         assert_eq!(cfg.agent_prompt, None);
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("gitdeck_config_{label}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn backups(&self) -> Vec<String> {
+            fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains("invalid-"))
+                .map(|p| fs::read_to_string(p).unwrap())
+                .collect()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_invalid_settings_file_is_backed_up_before_being_replaced() {
+        let dir = TempDir::new("invalid");
+        let path = dir.0.join("state.json");
+        let broken = r#"{"agent_prompt": "mine","#;
+        fs::write(&path, broken).unwrap();
+
+        let mut cfg = AppConfig::load_from(&path);
+        assert!(cfg.notice.is_some());
+        cfg.save_to(&path);
+
+        assert_eq!(dir.backups(), vec![broken.to_owned()]);
+        assert!(AppConfig::load_from(&path).notice.is_none());
+    }
+
+    #[test]
+    fn replacements_edited_while_the_app_is_open_survive_a_save() {
+        let dir = TempDir::new("edited");
+        let path = dir.0.join("state.json");
+        let mut open = AppConfig::default();
+        open.save_to(&path);
+        fs::write(&path, r#"{"dictation_replacements": [["foo", "bar"]]}"#).unwrap();
+
+        open.font_size = 15.0;
+        open.save_to(&path);
+
+        let stored = AppConfig::load_from(&path);
+        assert_eq!(stored.font_size, 15.0);
+        assert_eq!(
+            stored.dictation_replacements,
+            vec![("foo".to_owned(), "bar".to_owned())]
+        );
     }
 }
