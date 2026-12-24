@@ -88,25 +88,34 @@ fn trim_unbalanced(url: &str, open: char, close: char) -> &str {
 /// `Captura de pantalla.png` without escaping them.
 const MAX_PATH_SPACES: usize = 8;
 
-/// Absolute (or `~/`) file paths that could be the one under `col` in `line`, longest
-/// first. Unescaped spaces make the end ambiguous, so the caller keeps the first one
-/// that exists on disk.
-pub fn path_candidates_at(line: &[char], col: usize) -> Vec<String> {
+/// A file path in the output, with the line its position names, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathLink {
+    pub text: String,
+    pub line: Option<usize>,
+}
+
+/// File paths that could be the one under `col` in `line`, longest first. Unescaped
+/// spaces make the end ambiguous, so the caller keeps the first one that exists on disk.
+pub fn path_candidates_at(line: &[char], col: usize) -> Vec<PathLink> {
     let mut found = Vec::new();
     for start in 0..=col.min(line.len().saturating_sub(1)) {
-        let starts_path =
-            line[start] == '/' || (line[start] == '~' && line.get(start + 1) == Some(&'/'));
-        let after_break = start == 0 || opens_path(line[start - 1]);
-        if !(starts_path && after_break) {
+        if start > 0 && !opens_path(line[start - 1]) {
             continue;
         }
-        for (text, end_col) in path_ends(line, start) {
-            if col < end_col {
-                found.push(text);
+        let absolute =
+            line[start] == '/' || (line[start] == '~' && line.get(start + 1) == Some(&'/'));
+        // Any word could start a relative path, so its spaces have to be escaped.
+        let max_spaces = if absolute { MAX_PATH_SPACES } else { 0 };
+        for (link, end_col) in path_ends(line, start, max_spaces) {
+            // `src` or `test` in a sentence are words, even if such a folder exists.
+            let is_path = absolute || link.text.contains(['/', '.']);
+            if is_path && col < end_col {
+                found.push(link);
             }
         }
     }
-    found.sort_by_key(|text| std::cmp::Reverse(text.chars().count()));
+    found.sort_by_key(|link| std::cmp::Reverse(link.text.chars().count()));
     found.dedup();
     found
 }
@@ -127,7 +136,7 @@ fn in_path(c: char) -> bool {
 
 /// Each place the path starting at `start` could end, as the unescaped text and the
 /// column after its last char. A backslash escapes the next char, as in a paste.
-fn path_ends(line: &[char], start: usize) -> Vec<(String, usize)> {
+fn path_ends(line: &[char], start: usize, max_spaces: usize) -> Vec<(PathLink, usize)> {
     let mut ends = Vec::new();
     let mut text = String::new();
     let mut spaces = 0;
@@ -144,10 +153,10 @@ fn path_ends(line: &[char], start: usize) -> Vec<(String, usize)> {
             }
             // A space after `shot.png.` or `a.rs:12` ends a sentence, not a name.
             Some(' ')
-                if spaces < MAX_PATH_SPACES
+                if spaces < max_spaces
                     && !matches!(text.as_str(), "/" | "~/")
                     && line.get(i + 1).is_some_and(|&c| in_path(c))
-                    && trim_line_suffix(url_end_trim(&text)) == text =>
+                    && split_position(url_end_trim(&text)).0 == text =>
             {
                 push_end(&mut ends, &text, i);
                 text.push(' ');
@@ -163,12 +172,17 @@ fn path_ends(line: &[char], start: usize) -> Vec<(String, usize)> {
 }
 
 /// Records `text`, ending at column `end`, without the punctuation a sentence puts
-/// after a path or a `:line:col` suffix.
-fn push_end(ends: &mut Vec<(String, usize)>, text: &str, end: usize) {
-    let trimmed = trim_line_suffix(url_end_trim(text));
-    if trimmed.len() > 1 && trimmed != "~/" {
+/// after a path. Its position stays part of the link.
+fn push_end(ends: &mut Vec<(PathLink, usize)>, text: &str, end: usize) {
+    let trimmed = url_end_trim(text);
+    let (path, line) = split_position(trimmed);
+    if path.len() > 1 && path != "~/" {
         let dropped = text[trimmed.len()..].chars().count();
-        ends.push((trimmed.to_owned(), end - dropped));
+        let link = PathLink {
+            text: path.to_owned(),
+            line,
+        };
+        ends.push((link, end - dropped));
     }
 }
 
@@ -185,18 +199,34 @@ fn url_end_trim(text: &str) -> &str {
     }
 }
 
-/// `src/a.rs:12` and `src/a.rs:12:5` name `src/a.rs`.
-fn trim_line_suffix(path: &str) -> &str {
-    let mut out = path;
-    for _ in 0..2 {
-        match out.rsplit_once(':') {
-            Some((head, num)) if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => {
-                out = head;
-            }
-            _ => break,
-        }
+/// Takes `:12`, `:12:5`, `:12-20`, `#L12` or `#L12-L20` off the end of a path, and
+/// returns the first line it names.
+fn split_position(text: &str) -> (&str, Option<usize>) {
+    if let Some((path, lines)) = text.rsplit_once("#L")
+        && let Some(line) = first_line(&lines.replace('L', ""))
+    {
+        return (path, Some(line));
     }
-    out
+    let mut path = text;
+    let mut line = None;
+    for _ in 0..2 {
+        let Some((head, tail)) = path.rsplit_once(':') else {
+            break;
+        };
+        let Some(number) = first_line(tail) else {
+            break;
+        };
+        path = head;
+        line = Some(number);
+    }
+    (path, line)
+}
+
+/// `12` or `12-20`.
+fn first_line(text: &str) -> Option<usize> {
+    let (first, last) = text.split_once('-').unwrap_or((text, text));
+    last.parse::<usize>().ok()?;
+    first.parse().ok()
 }
 
 /// Paths as a terminal pastes dropped files: backslash-escaped, space separated.
@@ -252,6 +282,45 @@ mod tests {
 
     fn paths(line: &str, col: usize) -> Vec<String> {
         path_candidates_at(&line.chars().collect::<Vec<_>>(), col)
+            .into_iter()
+            .map(|link| link.text)
+            .collect()
+    }
+
+    /// The longest candidate under `col`, as `path` or `path@line`.
+    fn link(line: &str, col: usize) -> String {
+        let links = path_candidates_at(&line.chars().collect::<Vec<_>>(), col);
+        links.first().map_or(String::new(), |link| match link.line {
+            Some(n) => format!("{}@{n}", link.text),
+            None => link.text.clone(),
+        })
+    }
+
+    #[test]
+    fn relative_paths_and_their_line_are_found() {
+        assert_eq!(link("src/a.rs", 2), "src/a.rs");
+        assert_eq!(link("in ./a.rs now", 4), "./a.rs");
+        assert_eq!(link("../b/c.rs:12", 0), "../b/c.rs@12");
+        assert_eq!(link("src/a.rs:12:5", 2), "src/a.rs@12");
+        assert_eq!(link("src/a.rs:12-20", 2), "src/a.rs@12");
+        assert_eq!(link("src/a.rs#L12", 2), "src/a.rs@12");
+        assert_eq!(link("src/a.rs#L12-L20", 2), "src/a.rs@12");
+        assert_eq!(link("see src/a.rs:12.", 6), "src/a.rs@12");
+        assert_eq!(link("/w/a.rs:7", 2), "/w/a.rs@7");
+        assert_eq!(link("main.rs", 2), "main.rs");
+        assert_eq!(link("src/a.rs:12", 10), "src/a.rs@12", "on the number too");
+        let wrapped: Vec<char> = "(src/a.rs:12)".chars().collect();
+        assert!(path_candidates_at(&wrapped, 3).contains(&PathLink {
+            text: "src/a.rs".to_owned(),
+            line: Some(12),
+        }));
+        assert_eq!(
+            paths("Update(src/a.rs)", 9),
+            ["Update(src/a.rs)", "src/a.rs"],
+            "folders such as app/(group) are real"
+        );
+        assert_eq!(link("run test and src now", 5), "");
+        assert_eq!(link("src/a.rs and more.rs", 2), "src/a.rs", "no spaces");
     }
 
     #[test]
@@ -287,9 +356,8 @@ mod tests {
 
     #[test]
     fn path_inside_a_tool_call_and_an_escaped_paste() {
-        assert_eq!(paths("Read(/a/b.rs)", 7), ["/a/b.rs"]);
+        assert_eq!(paths("Read(/a/b.rs)", 7), ["Read(/a/b.rs)", "/a/b.rs"]);
         assert_eq!(paths("/a/my\\ shot.png ", 3), ["/a/my shot.png"]);
-        assert_eq!(paths("not/a/path", 4), Vec::<String>::new());
         assert_eq!(paths("a / b", 2), Vec::<String>::new());
     }
 

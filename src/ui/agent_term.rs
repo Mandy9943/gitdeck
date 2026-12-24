@@ -117,7 +117,7 @@ pub struct TermState {
     selection: Option<Selection>,
     copied_at: Option<Instant>,
     /// A file path clicked in the output, waiting for the app to open it.
-    clicked_path: Option<PathBuf>,
+    clicked_path: Option<(PathBuf, Option<usize>)>,
 }
 
 impl TermState {
@@ -137,7 +137,8 @@ impl TermState {
     }
 
     /// The file path clicked in the output since the last call.
-    pub fn take_clicked_path(&mut self) -> Option<PathBuf> {
+    /// The file or folder just clicked in the output, and the line it was named with.
+    pub fn take_clicked_path(&mut self) -> Option<(PathBuf, Option<usize>)> {
         self.clicked_path.take()
     }
 
@@ -170,7 +171,14 @@ pub fn terminal_id(address: &str) -> Id {
 }
 
 /// The terminal fills the rest of `ui`. It attaches once it knows its size in cells.
-pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size: f32) {
+/// `link_roots` are the folders where the relative paths in its output are looked up.
+pub fn show_terminal(
+    ui: &mut Ui,
+    term: &mut TermState,
+    address: &str,
+    link_roots: &[PathBuf],
+    font_size: f32,
+) {
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
         .ctx()
@@ -254,7 +262,7 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
     if select(ui, &response, &grid, screen, &mut term.selection) {
         term.copied_at = Some(Instant::now());
     }
-    if let Some(path) = follow_links(ui, &response, &grid, screen) {
+    if let Some(path) = follow_links(ui, &response, &grid, screen, link_roots) {
         term.clicked_path = Some(path);
     }
     paint_screen(
@@ -503,13 +511,14 @@ fn select(
 }
 
 /// Web links open in the browser. A file path that exists on disk is returned when
-/// clicked, for the app to open with the default application.
+/// clicked, for the app to open.
 fn follow_links(
     ui: &Ui,
     response: &Response,
     grid: &Grid,
     screen: &vt100::Screen,
-) -> Option<PathBuf> {
+    link_roots: &[PathBuf],
+) -> Option<(PathBuf, Option<usize>)> {
     let (row, col) = response.hover_pos().and_then(|pos| grid.cell(pos))?;
     let (line, offset) = logical_line(screen, row);
     let col = offset + usize::from(col);
@@ -521,12 +530,23 @@ fn follow_links(
         }
         return None;
     }
-    let path = path_candidates_at(&line, col)
-        .iter()
-        .filter_map(|text| expand_home(text))
-        .find(|path| path.exists())?;
+    let link = path_candidates_at(&line, col)
+        .into_iter()
+        .find_map(|link| Some((resolve_link(&link.text, link_roots)?, link.line)))?;
     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    clicked.then_some(path)
+    clicked.then_some(link)
+}
+
+/// The file or folder a path in the output names: the first that exists.
+fn resolve_link(text: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    let path = expand_home(text)?;
+    if path.is_absolute() {
+        return path.exists().then_some(path);
+    }
+    roots
+        .iter()
+        .map(|root| root.join(&path))
+        .find(|path| path.exists())
 }
 
 /// `~/a` as a path under the home folder; other paths as they are.
@@ -996,6 +1016,41 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_path_wrapped_in_two_rows_is_one_link() {
+        let size = |n| NonZeroU16::new(n).unwrap();
+        let mut parser = vt100::Parser::new(size(3), size(12), 0);
+        parser.process(b"see src/app/agents.rs:12\r\n");
+        for row in [0, 1] {
+            let (line, offset) = logical_line(parser.screen(), row);
+            let link = &path_candidates_at(&line, offset + 6)[0];
+            assert_eq!(link.text, "src/app/agents.rs");
+            assert_eq!(link.line, Some(12));
+        }
+    }
+
+    #[test]
+    fn relative_paths_are_looked_up_in_order() {
+        let base = std::env::temp_dir().join(format!("gitdeck-links-{}", std::process::id()));
+        let roots = ["repo/crate", "repo", ""].map(|dir| base.join(dir));
+        std::fs::create_dir_all(&roots[0]).unwrap();
+        for (root, names) in roots
+            .iter()
+            .zip([&["a"][..], &["a", "b"], &["a", "b", "c"]])
+        {
+            for name in names {
+                std::fs::write(root.join(name).with_extension("rs"), "").unwrap();
+            }
+        }
+        let found = |text: &str| resolve_link(text, &roots);
+        assert_eq!(found("a.rs"), Some(roots[0].join("a.rs")));
+        assert_eq!(found("b.rs"), Some(roots[1].join("b.rs")));
+        assert_eq!(found("c.rs"), Some(roots[2].join("c.rs")));
+        assert_eq!(found("d.rs"), None);
+        assert_eq!(found("/a.rs"), None, "absolute ones are not relative");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn paste_is_bracketed_when_the_program_asks() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
         assert_eq!(paste_bytes("x", true), b"\x1b[200~x\x1b[201~".to_vec());
@@ -1015,8 +1070,8 @@ mod tests {
             ctx.memory_mut(|m| m.request_focus(focused));
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.columns(2, |sides| {
-                    show_terminal(&mut sides[0], &mut a, "a", 13.0);
-                    show_terminal(&mut sides[1], &mut b, "b", 13.0);
+                    show_terminal(&mut sides[0], &mut a, "a", &[], 13.0);
+                    show_terminal(&mut sides[1], &mut b, "b", &[], 13.0);
                 });
             });
             output.textures_delta.clear();

@@ -32,7 +32,7 @@ impl GitDeckApp {
         let tab = self.new_agent_tab(address);
         let id = tab.id;
         self.tabs.push(tab);
-        self.refresh_agent_places();
+        self.refresh_agent_tabs();
         self.show_tab(id);
     }
 
@@ -59,7 +59,7 @@ impl GitDeckApp {
                     .as_ref()
                     .is_some_and(|a| siblings.contains(&a.address))
             });
-        self.refresh_agent_places();
+        self.refresh_agent_tabs();
     }
 
     pub(super) fn new_agent_tab(&mut self, address: String) -> OpenTab {
@@ -214,22 +214,40 @@ impl GitDeckApp {
             roots.push(ws.clone());
         }
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
-        self.refresh_agent_places();
+        self.refresh_agent_tabs();
     }
 
-    /// A terminal that left the list keeps the place it had.
-    fn refresh_agent_places(&mut self) {
+    /// Tells the open tabs where their terminals work. One that left the list keeps
+    /// what it had.
+    fn refresh_agent_tabs(&mut self) {
         let list =
             sidebar::terminal_list(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
-        for (terminal, place) in list.agents.into_iter().chain(list.terminals) {
-            let agent = self
-                .tabs
-                .iter_mut()
-                .filter_map(|t| t.agent.as_mut())
-                .find(|a| a.address == terminal.address);
-            if let Some(agent) = agent {
+        let mut places: HashMap<&str, String> = list
+            .agents
+            .into_iter()
+            .chain(list.terminals)
+            .map(|(t, place)| (t.address.as_str(), place))
+            .collect();
+        for agent in self.tabs.iter_mut().filter_map(|t| t.agent.as_mut()) {
+            let is_agent = |t: &Terminal| t.address == agent.address;
+            let Some(terminal) = self.herdr_terminals.iter().find(|t| is_agent(t)) else {
+                continue;
+            };
+            let repo = self
+                .herdr_agents
+                .iter()
+                .find(|(_, list)| list.iter().any(is_agent))
+                .map(|(root, _)| root);
+            let mut roots = vec![PathBuf::from(terminal.work_dir())];
+            for root in repo.into_iter().chain(self.workspace.as_ref()) {
+                if !roots.contains(root) {
+                    roots.push(root.clone());
+                }
+            }
+            if let Some(place) = places.remove(agent.address.as_str()) {
                 agent.place = place;
             }
+            agent.link_roots = roots;
         }
     }
 

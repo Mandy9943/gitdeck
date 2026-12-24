@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use egui::{Align, Frame, Label, Layout, Margin, RichText, Ui};
 use gitdeck::herdr::model::Terminal;
 
@@ -13,6 +15,8 @@ pub struct AgentTabState {
     pub finished: bool,
     /// The repository or folder it works in, as the sidebar names it.
     pub place: String,
+    /// Where the relative paths it prints are looked up, in order.
+    pub link_roots: Vec<PathBuf>,
     /// Set by the app while this tab is being dictated into.
     pub dictation: Option<DictationBadge>,
 }
@@ -25,6 +29,7 @@ impl AgentTabState {
             seen_written: None,
             finished: false,
             place: String::new(),
+            link_roots: Vec::new(),
             dictation: None,
         }
     }
@@ -51,8 +56,14 @@ pub fn show_agent_tab(
             ui.set_width(ui.available_width());
             show_agent_header(ui, agent, terminal, commands);
         });
-    show_terminal(ui, &mut agent.term, &agent.address, font_size);
-    if let Some(path) = agent.term.take_clicked_path() {
+    show_terminal(
+        ui,
+        &mut agent.term,
+        &agent.address,
+        &agent.link_roots,
+        font_size,
+    );
+    if let Some((path, _)) = agent.term.take_clicked_path() {
         commands.push(UiCommand::OpenPath(path));
     }
 }
