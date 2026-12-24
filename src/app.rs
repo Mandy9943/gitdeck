@@ -34,7 +34,7 @@ use crate::dictation_ui::{
 };
 use crate::docker_service::{DockerEvent, DockerHandle};
 use crate::git::worktree::{self, TreeRoot};
-use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
+use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, diff, resolve_repo_path};
 use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::herdr_watch::AgentWatch;
 use crate::notice_service::{NoticeEvent, NoticeHandle};
@@ -465,6 +465,30 @@ impl GitDeckApp {
             }
         };
         self.open_or_focus_tab(root, name, source, false, start_in_edit);
+    }
+
+    /// Text and images of the workspace open here; folders and the rest, with the
+    /// default application.
+    fn open_clicked_path(&mut self, path: PathBuf, line: Option<usize>) {
+        let shown_here = path.is_file()
+            && (gitdeck::media::is_image_path(&path.to_string_lossy())
+                || !diff::is_binary_file(&path));
+        let inside = self
+            .workspace
+            .as_deref()
+            .filter(|_| shown_here)
+            .and_then(|ws| worktree::workspace_relative(ws, &path));
+        let Some(inside) = inside else {
+            self.worker.send(WorkerRequest::OpenPath(path));
+            return;
+        };
+        let start_in_edit = line.is_some() || !gitdeck::media::is_markdown_path(&inside);
+        self.open_workspace_file(inside, start_in_edit);
+        let shown = self.panes.focused_tab();
+        if let (Some(line), Some(tab)) = (line, self.tabs.iter_mut().find(|t| Some(t.id) == shown))
+        {
+            tab.go_to_line(line);
+        }
     }
 
     fn create_file(&mut self, tree: TreeRoot, path: String) {

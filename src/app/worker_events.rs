@@ -104,6 +104,9 @@ impl GitDeckApp {
                     {
                         tab.load_id = None;
                         tab.loading = false;
+                        if !matches!(&result, Ok(payload) if payload.editor_seed.is_some()) {
+                            tab.goto_line = None;
+                        }
                         match result {
                             Ok(payload) => {
                                 tab.title = payload.doc.title.clone();

@@ -63,8 +63,8 @@ pub fn show_agent_tab(
         &agent.link_roots,
         font_size,
     );
-    if let Some((path, _)) = agent.term.take_clicked_path() {
-        commands.push(UiCommand::OpenPath(path));
+    if let Some((path, line)) = agent.term.take_clicked_path() {
+        commands.push(UiCommand::OpenPath { path, line });
     }
 }
 

@@ -1,3 +1,5 @@
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
 use egui::{
     CornerRadius, FontId, Frame, Id, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui,
 };
@@ -8,6 +10,26 @@ use crate::ui::{OpenTab, UiCommand};
 
 pub fn editor_id(tab_id: u64) -> Id {
     Id::unique(("editor", tab_id))
+}
+
+/// Where a line (from 1) starts, as the character index and the row from 0. Past the
+/// end, the last line.
+fn line_start(text: &str, line: usize) -> (usize, usize) {
+    let mut start = (0, 0);
+    let mut chars = 0;
+    for (row, content) in text.split('\n').take(line).enumerate() {
+        start = (chars, row);
+        chars += content.chars().count() + 1;
+    }
+    start
+}
+
+fn put_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let cursor = CCursor::new(char_index);
+    state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+    state.store(ctx, id);
+    ctx.memory_mut(|m| m.request_focus(id));
 }
 
 pub fn show_editor_view(
@@ -33,6 +55,8 @@ pub fn show_editor_view(
         });
         return;
     };
+
+    let goto = tab.goto_line.take();
 
     // Action bar inside editor mode
     Frame::NONE
@@ -90,6 +114,13 @@ pub fn show_editor_view(
             if let Some(offset) = jump {
                 let y = search_highlight::line_fraction(&editor.text, offset) * *content_h;
                 *target_y = Some(y);
+                scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));
+            }
+            if let Some(line) = goto {
+                let (char_index, row) = line_start(&editor.text, line);
+                put_cursor(ui.ctx(), editor_id(tab.id), char_index);
+                let font = FontId::monospace(font_size);
+                let y = row as f32 * ui.fonts_mut(|f| f.row_height(&font));
                 scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));
             }
             let output = scroll.show(ui, |ui| {
@@ -154,4 +185,72 @@ pub fn show_editor_view(
             });
             *content_h = output.content_size.y;
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egui::{Context, RawInput};
+
+    use super::*;
+    use crate::git::DiffSource;
+    use crate::ui::{EditorBuffer, TabMode};
+
+    fn file_tab() -> OpenTab {
+        let source = DiffSource::WorkingFile {
+            path: "a.rs".to_owned(),
+        };
+        OpenTab::new_loading(1, PathBuf::from("/w"), "w".to_owned(), source, true)
+    }
+
+    fn draw(ctx: &Context, tab: &mut OpenTab) {
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            show_editor_view(ui, 0, tab, 13.0, &mut Vec::new());
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn line_start_counts_characters_and_stops_at_the_last_line() {
+        let text = "añb\ncd\nef";
+        assert_eq!(line_start(text, 2), (4, 1));
+        assert_eq!(line_start(text, 99), (7, 2));
+        assert_eq!(line_start(text, 0), (0, 0));
+    }
+
+    #[test]
+    fn a_line_is_reached_once_the_file_loads() {
+        let ctx = Context::default();
+        let mut tab = file_tab();
+        tab.go_to_line(3);
+        draw(&ctx, &mut tab);
+        assert_eq!(tab.goto_line, Some(3), "nothing to show yet");
+
+        tab.loading = false;
+        tab.editor = Some(EditorBuffer::from_text("one\ntwo\nthree\n".to_owned()));
+        draw(&ctx, &mut tab);
+        assert_eq!(tab.goto_line, None);
+        let state = TextEditState::load(&ctx, editor_id(1)).unwrap();
+        let cursor = state.cursor.char_range().unwrap();
+        assert!(cursor.is_empty());
+        assert_eq!(usize::from(cursor.primary.index), 8);
+        assert!(ctx.memory(|m| m.has_focus(editor_id(1))));
+    }
+
+    #[test]
+    fn a_link_to_an_open_file_keeps_its_unsaved_edits() {
+        let mut tab = file_tab();
+        tab.loading = false;
+        tab.stale = false;
+        tab.mode = TabMode::Diff;
+        let mut editor = EditorBuffer::from_text("saved".to_owned());
+        editor.text = "edited".to_owned();
+        editor.dirty = true;
+        tab.editor = Some(editor);
+        tab.go_to_line(1);
+        assert_eq!(tab.mode, TabMode::Edit);
+        assert_eq!(tab.editor.as_ref().unwrap().text, "edited");
+        assert!(tab.is_dirty() && !tab.loading && !tab.stale);
+    }
 }

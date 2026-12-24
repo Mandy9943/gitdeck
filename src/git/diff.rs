@@ -70,10 +70,11 @@ fn working_file_size(repo: &Path, rel_path: &str) -> Result<Option<u64>, String>
 }
 
 fn probe_working_file_binary(repo: &Path, rel_path: &str) -> bool {
-    let Ok(full) = resolve_repo_path(repo, rel_path, false) else {
-        return false;
-    };
-    let Ok(file) = File::open(&full) else {
+    resolve_repo_path(repo, rel_path, false).is_ok_and(|full| is_binary_file(&full))
+}
+
+pub fn is_binary_file(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
         return false;
     };
     let mut buf = Vec::with_capacity(BINARY_PROBE_BYTES);

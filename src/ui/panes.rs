@@ -53,6 +53,10 @@ pub fn show_central_area(
             let sizes = widths(area.width(), *pane_split);
             panes.cramped = sizes.is_none();
             let mut show_side = |ui: &mut Ui, side: Side, rect: Rect| {
+                // Before the pane's own commands: a click there may show a tab on the other side.
+                if side != panes.focused() && pressed_in(ui, rect) {
+                    commands.push(UiCommand::PaneClicked(side));
+                }
                 let mut pane_ui = ui.new_child(UiBuilder::new().id_salt(side).max_rect(rect));
                 pane_ui.shrink_clip_rect(rect);
                 show_pane(
@@ -66,9 +70,6 @@ pub fn show_central_area(
                     herdr_terminals,
                     commands,
                 );
-                if side != panes.focused() && pressed_in(ui, rect) {
-                    commands.push(UiCommand::PaneClicked(side));
-                }
             };
             match sizes {
                 Some((left, right)) if panes.visible().len() == 2 => {

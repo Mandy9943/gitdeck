@@ -83,6 +83,13 @@ pub fn create_file(repo: &Path, rel_path: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to create {}: {e}", full.display()))
 }
 
+/// The path of an existing file as the workspace sees it, or `None` when it lives outside.
+pub fn workspace_relative(workspace: &Path, path: &Path) -> Option<String> {
+    let workspace = workspace.canonicalize().ok()?;
+    let path = path.canonicalize().ok()?;
+    Some(path.strip_prefix(workspace).ok()?.to_str()?.to_owned())
+}
+
 /// Maps a workspace-relative path to the deepest repository in `repo_roots` that
 /// contains it, returning that root and the path relative to it. `None` means the
 /// path belongs to no repository (or is a repository root itself).
@@ -103,4 +110,26 @@ pub fn owning_repo<'a>(
             (!parts.is_empty()).then(|| (root, parts.join("/")))
         })
         .max_by_key(|(root, _)| root.as_os_str().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_paths_inside_the_workspace_open_here() {
+        let base = std::env::temp_dir().join(format!("gitdeck-inside-{}", std::process::id()));
+        let ws = base.join("ws");
+        fs::create_dir_all(ws.join("repo")).unwrap();
+        fs::create_dir_all(base.join("other")).unwrap();
+        fs::write(ws.join("repo/a.rs"), "").unwrap();
+        fs::write(base.join("other/a.rs"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("other"), ws.join("link")).unwrap();
+        let inside = |path: &str| workspace_relative(&ws, &ws.join(path));
+        assert_eq!(inside("repo/../repo/a.rs").as_deref(), Some("repo/a.rs"));
+        assert_eq!(inside("../other/a.rs"), None);
+        assert_eq!(inside("link/a.rs"), None, "it really lives outside");
+        assert_eq!(inside("repo/gone.rs"), None);
+        fs::remove_dir_all(&base).unwrap();
+    }
 }

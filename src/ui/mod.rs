@@ -182,8 +182,11 @@ pub enum UiCommand {
         path: String,
         target: OpenTarget,
     },
-    /// A file or folder clicked in an agent's output, opened with the default app.
-    OpenPath(PathBuf),
+    /// A file or folder clicked in an agent's output, maybe with a line.
+    OpenPath {
+        path: PathBuf,
+        line: Option<usize>,
+    },
     ToggleFileTree(PathBuf),
     ToggleWorkspaceTree,
     ToggleTreeDir {
@@ -493,6 +496,8 @@ pub struct OpenTab {
     /// How its diff is laid out where it was last drawn.
     pub split_diff: bool,
     pub scroll_to_row: Option<usize>,
+    /// A line (from 1) to show in Edit once the file is loaded.
+    pub goto_line: Option<usize>,
     pub search_open: bool,
     pub search_query: String,
     pub search_matches: Vec<usize>,
@@ -561,6 +566,7 @@ impl OpenTab {
             h_scroll: 0.0,
             split_diff: true,
             scroll_to_row: None,
+            goto_line: None,
             search_open: false,
             search_query: String::new(),
             search_matches: Vec::new(),
@@ -605,6 +611,14 @@ impl OpenTab {
 
     pub fn wants_load(&self) -> bool {
         self.stale && self.load_id.is_none() && (self.loading || !self.is_dirty())
+    }
+
+    /// Shows a line in Edit. A file that turned out not to be editable stays as it is.
+    pub fn go_to_line(&mut self, line: usize) {
+        if self.loading || self.editor.is_some() {
+            self.mode = TabMode::Edit;
+            self.goto_line = Some(line);
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
