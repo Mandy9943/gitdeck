@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -698,9 +699,12 @@ impl RepoWatcher {
         };
 
         let mut gitdir_map: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut dir_budget = MAX_WATCHED_DIRS;
+        let mut watched = WatchedDirs {
+            dirs: HashSet::new(),
+            budget: MAX_WATCHED_DIRS,
+        };
 
-        register_repos_round_robin(&mut watcher, &repos, &mut dir_budget, &mut gitdir_map);
+        register_repos_round_robin(&mut watcher, &repos, &mut watched, &mut gitdir_map);
 
         let watcher_arc = Arc::new(Mutex::new(watcher));
         let watcher_weak = Arc::downgrade(&watcher_arc);
@@ -711,7 +715,7 @@ impl RepoWatcher {
                 run_debounce_loop(
                     fs_rx,
                     watcher_weak,
-                    dir_budget,
+                    watched,
                     repos_for_thread,
                     gitdir_map,
                     evt_tx,
@@ -725,10 +729,16 @@ impl RepoWatcher {
     }
 }
 
+struct WatchedDirs {
+    dirs: HashSet<PathBuf>,
+    /// How many more directories may be watched.
+    budget: usize,
+}
+
 fn register_repos_round_robin(
     watcher: &mut RecommendedWatcher,
     repos: &[PathBuf],
-    budget: &mut usize,
+    watched: &mut WatchedDirs,
     gitdir_map: &mut Vec<(PathBuf, PathBuf)>,
 ) {
     let mut queues: Vec<VecDeque<PathBuf>> = Vec::with_capacity(repos.len());
@@ -736,18 +746,18 @@ fn register_repos_round_robin(
     // First register each repo's `.git` control dir and recursive refs so commits/checkouts always trigger.
     for repo in repos {
         if let Some(git_dir) = resolve_git_dir(repo) {
-            if *budget > 0 && watcher.watch(&git_dir, RecursiveMode::NonRecursive).is_ok() {
-                *budget -= 1;
+            if watched.budget > 0 && watcher.watch(&git_dir, RecursiveMode::NonRecursive).is_ok() {
+                watched.budget -= 1;
             }
             for sub in [
                 git_dir.join("refs").join("heads"),
                 git_dir.join("refs").join("remotes"),
             ] {
-                if *budget > 0
+                if watched.budget > 0
                     && sub.is_dir()
                     && watcher.watch(&sub, RecursiveMode::Recursive).is_ok()
                 {
-                    *budget = budget.saturating_sub(1);
+                    watched.budget -= 1;
                 }
             }
             if !git_dir.starts_with(repo) {
@@ -760,10 +770,10 @@ fn register_repos_round_robin(
     }
 
     // Round-robin BFS step across all enabled repos so one huge repo cannot starve siblings.
-    while *budget > 0 {
+    while watched.budget > 0 {
         let mut progressed = false;
         for q in &mut queues {
-            if *budget == 0 {
+            if watched.budget == 0 {
                 break;
             }
             let Some(dir) = q.pop_front() else {
@@ -771,27 +781,10 @@ fn register_repos_round_robin(
             };
             progressed = true;
             if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
-                *budget -= 1;
+                watched.budget -= 1;
+                watched.dirs.insert(dir.clone());
             }
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(ft) = entry.file_type() else {
-                    continue;
-                };
-                if !ft.is_dir() || ft.is_symlink() {
-                    continue;
-                }
-                let name = entry.file_name();
-                let Some(name_str) = name.to_str() else {
-                    continue;
-                };
-                if discovery::SKIP_DIRS.contains(&name_str) {
-                    continue;
-                }
-                q.push_back(entry.path());
-            }
+            q.extend(watchable_subdirs(&dir));
         }
         if !progressed {
             break;
@@ -799,16 +792,49 @@ fn register_repos_round_robin(
     }
 }
 
-fn should_watch_created_dir(path: &Path) -> bool {
-    for comp in path.components() {
-        if let std::path::Component::Normal(name) = comp
-            && let Some(s) = name.to_str()
-            && discovery::SKIP_DIRS.contains(&s)
-        {
-            return false;
+fn is_skipped_dir(name: &OsStr) -> bool {
+    name.to_str()
+        .is_none_or(|name| discovery::SKIP_DIRS.contains(&name))
+}
+
+fn watchable_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        // file_type() does not follow symlinks, so linked directories are left out.
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+        .filter(|entry| !is_skipped_dir(&entry.file_name()))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Only the part inside the repository counts: it may itself live under a `build` folder.
+fn should_watch_new_dir(path: &Path, repo: &Path) -> bool {
+    path.strip_prefix(repo)
+        .is_ok_and(|inner| !inner.iter().any(is_skipped_dir))
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Watches a new directory and everything already in it: with `mkdir -p` or a move, the
+/// inner directories exist before the outer one is watched and raise no event.
+fn watch_new_tree(watcher: &mut RecommendedWatcher, dir: &Path, watched: &mut WatchedDirs) {
+    let mut queue = VecDeque::from([dir.to_path_buf()]);
+    while let Some(dir) = queue.pop_front() {
+        if watched.budget == 0 && !watched.dirs.contains(&dir) {
+            continue;
         }
+        // Watched before its subdirectories are listed, so none slips in between. One
+        // that was deleted and recreated needs its watch again but is not counted twice.
+        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+            continue;
+        }
+        if watched.dirs.insert(dir.clone()) {
+            watched.budget -= 1;
+        }
+        queue.extend(watchable_subdirs(&dir));
     }
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
 fn should_ignore_fs_event(event: &notify::Event) -> bool {
@@ -891,7 +917,7 @@ impl Debounce {
 fn run_debounce_loop(
     fs_rx: mpsc::Receiver<notify::Result<notify::Event>>,
     watcher_weak: Weak<Mutex<RecommendedWatcher>>,
-    mut dir_budget: usize,
+    mut watched: WatchedDirs,
     repos: Vec<PathBuf>,
     gitdir_map: Vec<(PathBuf, PathBuf)>,
     evt_tx: mpsc::Sender<WorkerEvent>,
@@ -927,18 +953,15 @@ fn run_debounce_loop(
             if matches!(
                 event.kind,
                 EventKind::Create(CreateKind::Folder | CreateKind::Any)
-            ) && dir_budget > 0
-                && let Some(watcher_arc) = watcher_weak.upgrade()
+                    | EventKind::Modify(ModifyKind::Name(_))
+            ) && let Some(watcher_arc) = watcher_weak.upgrade()
                 && let Ok(mut w) = watcher_arc.lock()
             {
-                for p in &event.paths {
-                    if dir_budget == 0 {
-                        break;
-                    }
-                    if should_watch_created_dir(p)
-                        && w.watch(p, RecursiveMode::NonRecursive).is_ok()
+                for path in &event.paths {
+                    if find_owning_repo(path, &repos, &gitdir_map)
+                        .is_some_and(|repo| should_watch_new_dir(path, repo))
                     {
-                        dir_budget -= 1;
+                        watch_new_tree(&mut w, path, &mut watched);
                     }
                 }
             }
@@ -1167,6 +1190,39 @@ mod tests {
         }
         assert_eq!(debounce.take_ready(now), vec![repo]);
         assert_eq!(debounce.next_deadline(), None);
+    }
+
+    #[test]
+    fn changes_inside_new_nested_directories_are_reported() {
+        // The repository sits under a folder whose name is skipped inside repositories.
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("gitdeck_repowatch_{}", std::process::id()));
+        let repo = root.join("build").join("project");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let made_outside = root.join("moved");
+        fs::create_dir_all(made_outside.join("inner")).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut watcher = RepoWatcher::empty();
+        watcher.set_repos(vec![repo.clone()], evt_tx, Context::default());
+
+        fs::create_dir_all(repo.join("a/b/c")).unwrap();
+        fs::rename(&made_outside, repo.join("moved")).unwrap();
+        let settle = WATCH_DEBOUNCE * 2;
+        while evt_rx.recv_timeout(settle).is_ok() {}
+
+        let reported: Vec<bool> = ["a/b/c/file", "moved/inner/file"]
+            .into_iter()
+            .map(|file| {
+                fs::write(repo.join(file), "text").unwrap();
+                let seen = evt_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+                while evt_rx.recv_timeout(settle).is_ok() {}
+                seen
+            })
+            .collect();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(reported, [true, true]);
     }
 
     #[test]
