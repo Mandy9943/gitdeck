@@ -2,12 +2,19 @@
 
 use std::io::{self, Read, Write as _};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a program gets to clean up (git removes its lock files) before it is killed.
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
+
+/// How often to check whether a program ended while its output is still open.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+/// How long to keep reading once the program ended but something it left running (a git
+/// hook's background process) holds its output open.
+const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 #[derive(Debug)]
 pub enum RunError {
@@ -40,21 +47,16 @@ pub fn run_with_timeout(
             let _ = pipe.write_all(&bytes);
         });
     }
-    let stdout = read_in_background(child.stdout.take());
-    let stderr = read_in_background(child.stderr.take());
+    let (open_tx, open_rx) = mpsc::channel();
+    let stdout = read_in_background(child.stdout.take(), open_tx.clone());
+    let stderr = read_in_background(child.stderr.take(), open_tx);
 
-    let remaining = || deadline.saturating_duration_since(Instant::now());
-    let out = stdout.recv_timeout(remaining());
-    let err = stderr.recv_timeout(remaining());
-    let (Ok(stdout), Ok(stderr)) = (out, err) else {
-        terminate(child);
-        return Err(RunError::TimedOut);
-    };
+    wait_for_output(&mut child, &open_rx, deadline);
     match wait_until(&mut child, deadline) {
         Some(status) => Ok(Output {
             status,
-            stdout,
-            stderr,
+            stdout: take_bytes(&stdout),
+            stderr: take_bytes(&stderr),
         }),
         None => {
             terminate(child);
@@ -63,16 +65,55 @@ pub fn run_with_timeout(
     }
 }
 
-fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
+type SharedBytes = Arc<Mutex<Vec<u8>>>;
+
+/// Collects what `pipe` delivers; `open` is dropped when it closes.
+fn read_in_background(
+    pipe: Option<impl Read + Send + 'static>,
+    open: mpsc::Sender<()>,
+) -> SharedBytes {
+    let bytes = SharedBytes::default();
+    let collected = Arc::clone(&bytes);
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+        let _open = open;
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                // Nobody waits for it any more: keep the pipe flowing, but store nothing.
+                Ok(_) if Arc::strong_count(&collected) == 1 => {}
+                Ok(n) => collected
+                    .lock()
+                    .expect("output buffer poisoned")
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
         }
-        let _ = tx.send(bytes);
     });
-    rx
+    bytes
+}
+
+fn take_bytes(bytes: &SharedBytes) -> Vec<u8> {
+    std::mem::take(&mut *bytes.lock().expect("output buffer poisoned"))
+}
+
+/// Returns once the output is closed, `child` ended (plus a grace period) or time is up.
+fn wait_for_output(child: &mut Child, open: &mpsc::Receiver<()>, deadline: Instant) {
+    let is_open = |wait| open.recv_timeout(wait) == Err(RecvTimeoutError::Timeout);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || !is_open(remaining.min(EXIT_POLL)) {
+            return;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            is_open(DRAIN_GRACE);
+            return;
+        }
+    }
 }
 
 fn wait_until(child: &mut Child, deadline: Instant) -> Option<std::process::ExitStatus> {
@@ -112,6 +153,20 @@ mod tests {
             Duration::from_millis(200),
         );
         assert!(matches!(result, Err(RunError::TimedOut)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_background_process_holding_the_output_does_not_delay_the_result() {
+        let started = Instant::now();
+        let out = run_with_timeout(
+            Command::new("sh").args(["-c", "sleep 5 & echo done"]),
+            None,
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"done\n");
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 

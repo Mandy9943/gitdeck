@@ -98,6 +98,12 @@ pub fn discard_file(repo: &Path, change: &FileChange) -> Result<String, String> 
 
 /// An amend with an empty message keeps the one the commit had.
 pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String> {
+    let resolved = files_resolved_from_conflict(repo)?;
+    if !resolved.is_empty() {
+        let mut unresolved = files_with_conflict_markers(repo);
+        unresolved.retain(|file| resolved.contains(file) && has_conflict_block(repo, file));
+        reject_conflict_markers(&unresolved)?;
+    }
     match (message.trim(), amend) {
         ("", false) => Err("Commit message cannot be empty".to_owned()),
         ("", true) => run_git_write(repo, &["commit", "--amend", "--no-edit"]),
@@ -162,14 +168,37 @@ fn files_with_conflict_markers(repo: &Path) -> Vec<String> {
     files
 }
 
-pub fn continue_operation(repo: &Path, operation: RepoOperation) -> Result<String, String> {
-    let unresolved = files_with_conflict_markers(repo);
-    if !unresolved.is_empty() {
-        return Err(format!(
-            "Conflict markers are still in: {}",
-            unresolved.join(", ")
-        ));
+/// Files that were in conflict and got staged, after a merge, a rebase or a stash pop.
+fn files_resolved_from_conflict(repo: &Path) -> Result<Vec<String>, String> {
+    let entries = run_git_read(repo, &["ls-files", "--resolve-undo", "-z"])?;
+    // Each entry is `<mode> <hash> <stage>\t<path>`.
+    Ok(String::from_utf8_lossy(&entries)
+        .split('\0')
+        .filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned()))
+        .collect())
+}
+
+/// Whether the staged file has a line that opens or closes a conflict. A `=======` alone
+/// may be a Markdown heading, and git keeps listing a file as resolved after its commit.
+fn has_conflict_block(repo: &Path, path: &str) -> bool {
+    run_git_read(repo, &["cat-file", "blob", &format!(":0:{path}")]).is_ok_and(|text| {
+        text.split(|&byte| byte == b'\n')
+            .any(|line| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> "))
+    })
+}
+
+fn reject_conflict_markers(files: &[String]) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
     }
+    Err(format!(
+        "Conflict markers are still in: {}",
+        files.join(", ")
+    ))
+}
+
+pub fn continue_operation(repo: &Path, operation: RepoOperation) -> Result<String, String> {
+    reject_conflict_markers(&files_with_conflict_markers(repo))?;
     run_git_write(repo, &[operation.command(), "--continue"])
 }
 

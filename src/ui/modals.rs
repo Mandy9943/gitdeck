@@ -245,8 +245,8 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                 commands,
             );
         }
-        ModalState::ConfirmCloseTab { tab_idx, title } => {
-            let idx = *tab_idx;
+        ModalState::ConfirmCloseTab { tab_id, title } => {
+            let id = *tab_id;
             let resp = Modal::new(Id::unique("confirm_close_tab_modal")).show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.label(
@@ -274,7 +274,7 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                         )
                         .clicked()
                     {
-                        commands.push(UiCommand::ForceCloseTab(idx));
+                        commands.push(UiCommand::ForceCloseTabIds(vec![id]));
                         close = true;
                     }
                     if ui
@@ -286,7 +286,7 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
                         )
                         .clicked()
                     {
-                        commands.push(UiCommand::SaveAndCloseTab(idx));
+                        commands.push(UiCommand::SaveAndCloseTabIds(vec![id]));
                         close = true;
                     }
                 });
