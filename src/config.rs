@@ -25,6 +25,8 @@ pub struct AppConfig {
     pub history_height: f32,
     pub history_visible: bool,
     pub containers_view: bool,
+    /// Desktop notices when an agent needs you or finishes.
+    pub agent_notifications: bool,
     /// None follows GitDeck's default prompt, so its updates still reach you.
     pub agent_prompt: Option<String>,
     /// Project folder -> text added under the global prompt for its agents.
@@ -82,6 +84,7 @@ impl Default for AppConfig {
             history_height: 260.0,
             history_visible: true,
             containers_view: false,
+            agent_notifications: true,
             agent_prompt: None,
             project_agent_prompts: HashMap::new(),
             dictation_replacements: Vec::new(),

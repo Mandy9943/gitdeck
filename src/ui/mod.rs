@@ -71,6 +71,7 @@ pub enum UiCommand {
     AttachImages(String),
     ToggleHistory,
     ToggleSidebar,
+    ToggleAgentNotifications,
     AgentFocusInHerdr(String),
     /// A shell in this folder, in a new tab.
     NewTerminal(PathBuf),

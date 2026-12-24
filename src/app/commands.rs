@@ -57,6 +57,13 @@ impl GitDeckApp {
                     self.config.sidebar_visible = !self.config.sidebar_visible;
                     self.config.save();
                 }
+                UiCommand::ToggleAgentNotifications => {
+                    self.config.agent_notifications = !self.config.agent_notifications;
+                    self.config.save();
+                    if !self.config.agent_notifications {
+                        self.notices.withdraw();
+                    }
+                }
                 UiCommand::AttachImages(address) => {
                     self.worker.send(WorkerRequest::PickImages { address });
                 }

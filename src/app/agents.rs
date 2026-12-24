@@ -137,8 +137,37 @@ impl GitDeckApp {
         let in_front = ctx.input(|i| window_in_front(i.viewport()));
         self.drain_herdr_events(ctx);
         self.poll_agent_activity(ctx, in_front);
+        self.update_notices(ctx, in_front);
         if in_front {
             self.mark_visible_agents_seen();
+        }
+    }
+
+    fn update_notices(&mut self, ctx: &egui::Context, in_front: bool) {
+        let mut closed = false;
+        while let Some(event) = self.notices.try_recv() {
+            match event {
+                NoticeEvent::Closed => closed = true,
+                NoticeEvent::Failed(e) => {
+                    self.push_toast("Desktop notices do not work".to_owned(), Some(e), true);
+                }
+            }
+        }
+        let list =
+            sidebar::terminal_list(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
+        let action = self
+            .notice_board
+            .step(&list.agents, in_front, closed, Instant::now());
+        if self.notice_board.is_settling() {
+            ctx.request_repaint_after(notices::CLICK_WINDOW);
+        }
+        match action {
+            Some(NoticeAction::Show(notice)) if self.config.agent_notifications => {
+                self.notices.show(notice);
+            }
+            Some(NoticeAction::Withdraw) => self.notices.withdraw(),
+            Some(NoticeAction::Open(address)) => self.open_agent_tab(address),
+            Some(NoticeAction::Show(_)) | None => {}
         }
     }
 

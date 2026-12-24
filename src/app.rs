@@ -1,6 +1,7 @@
 mod agents;
 mod commands;
 mod dictation;
+pub mod notices;
 pub mod panes;
 mod shortcuts;
 mod tabs;
@@ -36,6 +37,7 @@ use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, resolve_repo_path};
 use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
 use crate::herdr_watch::AgentWatch;
+use crate::notice_service::{NoticeEvent, NoticeHandle};
 use crate::theme;
 use crate::ui::agent_term;
 use crate::ui::agent_view::{self, AgentTabState};
@@ -54,6 +56,7 @@ use crate::ui::{
 };
 use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, WorkspaceWatcher};
 
+use notices::{NoticeAction, NoticeBoard};
 use panes::Panes;
 
 const MAX_CACHED_COMMIT_FILES: usize = 64;
@@ -94,6 +97,8 @@ pub struct GitDeckApp {
     herdr_agents: HashMap<PathBuf, Vec<Terminal>>,
     agent_watch: AgentWatch,
     child_tabs: ChildTabs,
+    notices: NoticeHandle,
+    notice_board: NoticeBoard,
     dictation: Option<DictationService>,
     dictation_session: Option<DictationSession>,
     dictation_download: Option<mpsc::Receiver<DownloadProgress>>,
@@ -109,6 +114,7 @@ impl GitDeckApp {
         let worker = WorkerHandle::new(cc.egui_ctx.clone());
         let herdr = HerdrHandle::start(cc.egui_ctx.clone());
         let docker = DockerHandle::start(cc.egui_ctx.clone());
+        let notices = NoticeHandle::start(cc.egui_ctx.clone());
         docker.set_shown(config.containers_view);
         let initial_ws = cli_workspace
             .filter(|p| p.exists())
@@ -154,6 +160,8 @@ impl GitDeckApp {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64),
             ),
+            notices,
+            notice_board: NoticeBoard::default(),
             config,
             dictation: None,
             dictation_session: None,
@@ -761,6 +769,7 @@ impl eframe::App for GitDeckApp {
                 &mut self.config.sidebar_width,
                 &self.herdr_agents,
                 self.config.containers_view.then_some(&self.docker_view),
+                self.config.agent_notifications,
                 &mut commands,
             );
         }
@@ -808,6 +817,7 @@ impl eframe::App for GitDeckApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Closing its stdin makes the dictation child exit and free the model.
         self.dictation = None;
+        self.notices.quit();
         self.config.save();
     }
 }

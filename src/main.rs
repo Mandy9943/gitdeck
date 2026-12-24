@@ -8,6 +8,8 @@ mod docker_service;
 mod herdr_service;
 mod herdr_watch;
 mod highlight;
+mod notice_service;
+mod session_bus;
 mod theme;
 mod ui;
 mod worker;

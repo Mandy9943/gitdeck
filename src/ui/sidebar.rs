@@ -44,6 +44,7 @@ pub fn show_sidebar(
     sidebar_width: &mut f32,
     agents: &HashMap<PathBuf, Vec<Terminal>>,
     containers: Option<&DockerView>,
+    agent_notifications: bool,
     commands: &mut Vec<UiCommand>,
 ) {
     let frame = Frame::NONE
@@ -104,7 +105,13 @@ pub fn show_sidebar(
             ui.add_space(4.0);
             let list = terminal_list(repos, workspace, agents);
             if !(list.agents.is_empty() && list.terminals.is_empty()) {
-                show_terminals_panel(ui, &list, panel_rect.height() / 2.0, commands);
+                show_terminals_panel(
+                    ui,
+                    &list,
+                    panel_rect.height() / 2.0,
+                    agent_notifications,
+                    commands,
+                );
                 ui.add_space(8.0);
             }
             // A folder that is itself a repository already has its repository card.
@@ -526,6 +533,7 @@ fn show_terminals_panel(
     ui: &mut Ui,
     list: &TerminalList,
     max_height: f32,
+    agent_notifications: bool,
     commands: &mut Vec<UiCommand>,
 ) {
     Frame::NONE
@@ -540,19 +548,43 @@ fn show_terminals_panel(
                 .max_height(max_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (heading, rows) in
-                        [("AGENTS", &list.agents), ("TERMINALS", &list.terminals)]
-                    {
-                        if rows.is_empty() {
-                            continue;
-                        }
-                        ui.label(section_label(format!("{heading} · {}", rows.len())));
-                        for (terminal, place) in rows {
-                            show_terminal_row(ui, terminal, place, commands);
-                        }
+                    if !list.agents.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(section_label(format!("AGENTS · {}", list.agents.len())));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                show_notifications_bell(ui, agent_notifications, commands);
+                            });
+                        });
+                    }
+                    for (terminal, place) in &list.agents {
+                        show_terminal_row(ui, terminal, place, commands);
+                    }
+                    if !list.terminals.is_empty() {
+                        let count = list.terminals.len();
+                        ui.label(section_label(format!("TERMINALS · {count}")));
+                    }
+                    for (terminal, place) in &list.terminals {
+                        show_terminal_row(ui, terminal, place, commands);
                     }
                 });
         });
+}
+
+fn show_notifications_bell(ui: &mut Ui, on: bool, commands: &mut Vec<UiCommand>) {
+    let (color, tooltip) = if on {
+        (
+            theme::ACCENT,
+            "Desktop notices when an agent needs you or finishes: on",
+        )
+    } else {
+        (
+            theme::TEXT_MUTED,
+            "Desktop notices when an agent needs you or finishes: off",
+        )
+    };
+    if icons::glyph_button(ui, Glyph::Bell, vec2(18.0, 18.0), color, tooltip).clicked() {
+        commands.push(UiCommand::ToggleAgentNotifications);
+    }
 }
 
 fn show_terminal_row(ui: &mut Ui, terminal: &Terminal, place: &str, commands: &mut Vec<UiCommand>) {

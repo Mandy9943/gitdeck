@@ -21,6 +21,7 @@ pub enum Glyph {
     Terminal,
     Branch,
     Sidebar,
+    Bell,
 }
 
 pub fn paint_file_icon(ui: &mut Ui, path: &str) {
@@ -503,6 +504,21 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
             let frame = Rect::from_center_size(c, half * 2.0);
             painter.rect_stroke(frame, CornerRadius::same(1), s, egui::StrokeKind::Middle);
             painter.vline(c.x - half.x * 0.35, frame.y_range(), s);
+        }
+        Glyph::Bell => {
+            let r = (rect.width().min(rect.height()) * 0.32).max(3.0);
+            let rim = c.y + r * 0.75;
+            let bell = vec![
+                pos2(c.x - r * 1.2, rim),
+                pos2(c.x - r * 0.8, rim - r * 0.5),
+                pos2(c.x - r * 0.7, c.y - r * 0.5),
+                pos2(c.x, c.y - r * 1.2),
+                pos2(c.x + r * 0.7, c.y - r * 0.5),
+                pos2(c.x + r * 0.8, rim - r * 0.5),
+                pos2(c.x + r * 1.2, rim),
+            ];
+            painter.add(egui::Shape::closed_line(bell, s));
+            painter.circle_filled(pos2(c.x, rim + r * 0.4), 1.2, color);
         }
         Glyph::Terminal => {
             let h = (rect.height() * 0.3).max(3.0);
