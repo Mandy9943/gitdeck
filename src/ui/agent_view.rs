@@ -11,6 +11,8 @@ pub struct AgentTabState {
     pub term: TermState,
     pub seen_written: Option<u64>,
     pub finished: bool,
+    /// The repository or folder it works in, as the sidebar names it.
+    pub place: String,
     /// Set by the app while this tab is being dictated into.
     pub dictation: Option<DictationBadge>,
 }
@@ -22,6 +24,7 @@ impl AgentTabState {
             term: TermState::new(),
             seen_written: None,
             finished: false,
+            place: String::new(),
             dictation: None,
         }
     }

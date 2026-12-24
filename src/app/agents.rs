@@ -32,6 +32,7 @@ impl GitDeckApp {
         let tab = self.new_agent_tab(address);
         let id = tab.id;
         self.tabs.push(tab);
+        self.refresh_agent_places();
         self.show_tab(id);
     }
 
@@ -58,6 +59,7 @@ impl GitDeckApp {
                     .as_ref()
                     .is_some_and(|a| siblings.contains(&a.address))
             });
+        self.refresh_agent_places();
     }
 
     pub(super) fn new_agent_tab(&mut self, address: String) -> OpenTab {
@@ -183,6 +185,23 @@ impl GitDeckApp {
             roots.push(ws.clone());
         }
         self.herdr_agents = agents_by_repo(&self.herdr_terminals, &roots);
+        self.refresh_agent_places();
+    }
+
+    /// A terminal that left the list keeps the place it had.
+    fn refresh_agent_places(&mut self) {
+        let list =
+            sidebar::terminal_list(&self.repos, self.workspace.as_deref(), &self.herdr_agents);
+        for (terminal, place) in list.agents.into_iter().chain(list.terminals) {
+            let agent = self
+                .tabs
+                .iter_mut()
+                .filter_map(|t| t.agent.as_mut())
+                .find(|a| a.address == terminal.address);
+            if let Some(agent) = agent {
+                agent.place = place;
+            }
+        }
     }
 
     pub(super) fn drain_docker_events(&mut self) {

@@ -22,7 +22,9 @@ use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
 use crate::ui::panes::effective_split;
 use crate::ui::search_highlight;
-use crate::ui::{OpenTab, RepoUiState, Side, TabMode, TabScope, UiCommand, file_location_menu};
+use crate::ui::{
+    AgentTabState, OpenTab, RepoUiState, Side, TabMode, TabScope, UiCommand, file_location_menu,
+};
 use crate::worker::{GitActionKind, OpenTarget};
 
 #[allow(clippy::too_many_arguments)]
@@ -37,7 +39,7 @@ pub fn show_pane(
     herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
-    show_tab_bar(ui, side, tabs, active, focused, commands);
+    show_tab_bar(ui, side, tabs, active, focused, herdr_terminals, commands);
     let Some(idx) = tabs.iter().position(|t| Some(t.id) == active) else {
         return;
     };
@@ -385,6 +387,7 @@ fn show_tab_bar(
     tabs: &[OpenTab],
     active: Option<u64>,
     focused: bool,
+    herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
     Frame::NONE
@@ -416,6 +419,9 @@ fn show_tab_bar(
                                         if tab.is_file_tab() {
                                             icons::paint_file_icon(ui, tab.source.file_path());
                                         }
+                                        let about = tab.agent.as_ref().and_then(|agent| {
+                                            show_agent_dot(ui, agent, herdr_terminals)
+                                        });
                                         let label_text = if tab.is_dirty() {
                                             format!("{} ●", tab.title)
                                         } else {
@@ -435,6 +441,10 @@ fn show_tab_bar(
                                                 .sense(Sense::click()),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand);
+                                        let label_resp = match about {
+                                            Some(about) => label_resp.on_hover_text(about),
+                                            None => label_resp,
+                                        };
                                         if label_resp.clicked() {
                                             commands.push(UiCommand::SelectTab(idx));
                                         }
@@ -483,6 +493,31 @@ fn show_tab_bar(
                     });
                 });
         });
+}
+
+/// Paints the state of the agent in a tab and returns it in words. A shell has none.
+fn show_agent_dot(
+    ui: &mut Ui,
+    agent: &AgentTabState,
+    herdr_terminals: &[Terminal],
+) -> Option<String> {
+    let terminal = herdr_terminals.iter().find(|t| t.address == agent.address);
+    let (color, about) = match terminal {
+        Some(t) if t.is_agent() => {
+            let program = t.foreground.as_ref().map_or("agent", |fg| fg.name.as_str());
+            let state = t.agent_state();
+            let label = theme::agent_state_label(state);
+            (
+                theme::agent_state_color(state),
+                format!("{program} · {label}"),
+            )
+        }
+        None if agent.finished => (theme::TEXT_MUTED, "finished".to_owned()),
+        _ => return None,
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+    Some(format!("{} · {about}", agent.place))
 }
 
 fn tab_context_menu(
