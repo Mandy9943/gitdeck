@@ -129,11 +129,18 @@ impl GitDeckApp {
         }
     }
 
-    /// An agent on screen in the focused window counts as seen.
-    pub(super) fn mark_visible_agents_seen(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.focused) {
-            return;
+    /// Keeps up with the agents, also while the window is hidden.
+    pub(super) fn track_agents(&mut self, ctx: &egui::Context) {
+        let in_front = ctx.input(|i| window_in_front(i.viewport()));
+        self.drain_herdr_events(ctx);
+        self.poll_agent_activity(ctx, in_front);
+        if in_front {
+            self.mark_visible_agents_seen();
         }
+    }
+
+    /// An agent on screen in the focused window counts as seen.
+    fn mark_visible_agents_seen(&mut self) {
         for address in self.visible_agents() {
             let Some(terminal) = self.herdr_terminals.iter().find(|t| t.address == address) else {
                 continue;
@@ -153,8 +160,8 @@ impl GitDeckApp {
         }
     }
 
-    pub(super) fn poll_agent_activity(&mut self, ctx: &egui::Context, window_focused: bool) {
-        let on_view = if window_focused {
+    fn poll_agent_activity(&mut self, ctx: &egui::Context, in_front: bool) {
+        let on_view = if in_front {
             self.visible_agents()
         } else {
             Vec::new()
@@ -202,7 +209,7 @@ impl GitDeckApp {
         self.herdr.request(HerdrRequest::OpenShell { folder, argv });
     }
 
-    pub(super) fn drain_herdr_events(&mut self, ctx: &egui::Context) {
+    fn drain_herdr_events(&mut self, ctx: &egui::Context) {
         while let Some(event) = self.herdr.try_recv() {
             match event {
                 HerdrEvent::Conn(state) => self.herdr_conn = state,
@@ -270,6 +277,11 @@ impl GitDeckApp {
     }
 }
 
+/// A window can keep the focus while minimized or covered, where nobody sees it.
+fn window_in_front(viewport: &egui::ViewportInfo) -> bool {
+    viewport.focused == Some(true) && viewport.visible() != Some(false)
+}
+
 /// The agent after `current` that needs the user or, when there is none, that finished
 /// without being seen.
 fn next_agent<'a>(order: &[(&'a str, AgentState)], current: Option<&str>) -> Option<&'a str> {
@@ -292,6 +304,29 @@ fn next_agent<'a>(order: &[(&'a str, AgentState)], current: Option<&str>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_window_is_not_in_front() {
+        let focused = egui::ViewportInfo {
+            focused: Some(true),
+            ..Default::default()
+        };
+        let minimized = egui::ViewportInfo {
+            minimized: Some(true),
+            ..focused.clone()
+        };
+        let occluded = egui::ViewportInfo {
+            occluded: Some(true),
+            ..focused.clone()
+        };
+        assert!(window_in_front(&focused));
+        assert!(!window_in_front(&minimized));
+        assert!(!window_in_front(&occluded));
+        assert!(!window_in_front(&egui::ViewportInfo {
+            focused: Some(false),
+            ..Default::default()
+        }));
+    }
 
     #[test]
     fn next_agent_goes_round_those_that_need_you_then_the_unseen_ones() {

@@ -699,9 +699,10 @@ fn prune_commit_files_cache(repo: &mut RepoUiState) {
 }
 
 impl eframe::App for GitDeckApp {
-    /// Also runs while the window is minimized, unlike `ui`.
+    /// Also runs while the window is minimized or covered, unlike `ui`.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.guard_window_close(ctx);
+        self.track_agents(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -719,10 +720,7 @@ impl eframe::App for GitDeckApp {
         self.was_focused = focused;
 
         self.drain_worker_events(&ctx);
-        self.drain_herdr_events(&ctx);
         self.drain_docker_events();
-        self.poll_agent_activity(&ctx, focused);
-        self.mark_visible_agents_seen(&ctx);
         self.tick_dictation(&ctx);
         if let Some(notice) = self.config.notice.take() {
             self.push_toast(notice.clone(), Some(notice), true);
