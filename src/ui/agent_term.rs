@@ -111,6 +111,9 @@ pub struct TermState {
     /// Lines scrolled back from the live screen; typing returns to 0.
     scroll: usize,
     scroll_rest: f32,
+    wheel_speed: WheelSpeed,
+    /// When the wheel last moved a full-screen program, whose position is unknown here.
+    program_scrolled_at: Option<Instant>,
     /// On the visible screen; scrolling or typing clears it.
     selection: Option<Selection>,
     copied_at: Option<Instant>,
@@ -126,6 +129,8 @@ impl TermState {
             retry_at: None,
             scroll: 0,
             scroll_rest: 0.0,
+            wheel_speed: WheelSpeed::default(),
+            program_scrolled_at: None,
             selection: None,
             copied_at: None,
             clicked_path: None,
@@ -187,6 +192,12 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
     let rows = ((rect.height() - 2.0 * PAD) / cell_h).floor().max(1.0) as u16;
     keep_attached(ui.ctx(), term, address, (cols, rows));
 
+    if term.scroll > 0
+        && let Some(session) = &term.session
+    {
+        // Output arriving meanwhile moves the offset, so the text being read stays put.
+        term.scroll = session.view().parser.screen().scrollback();
+    }
     if response.clicked() || response.drag_started() {
         response.request_focus();
     }
@@ -231,11 +242,13 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         let at = pointer.map_or((0, 0), |p| grid.clamped(p));
         let screen = view.parser.screen();
         let steps = if wheel_goes_to_program(screen) {
-            let notches = wheel_steps(&mut term.scroll_rest, wheel_px, cell_h * LINES_PER_NOTCH);
-            session.input(&wheel_bytes(screen, notches, at));
-            notches
-        } else {
             let lines = wheel_steps(&mut term.scroll_rest, wheel_px, cell_h);
+            session.input(&wheel_bytes(screen, lines, at));
+            term.program_scrolled_at = Some(Instant::now());
+            lines
+        } else {
+            let boost = term.wheel_speed.boost(wheel_px / cell_h, Instant::now());
+            let lines = wheel_steps(&mut term.scroll_rest, wheel_px * boost, cell_h);
             term.scroll = term.scroll.saturating_add_signed(lines as isize);
             lines
         };
@@ -260,6 +273,17 @@ pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size
         &font,
         term.selection,
     );
+    if let Some(jump) = show_jump_buttons(ui, rect, term, screen) {
+        term.selection = None;
+        if wheel_goes_to_program(screen) {
+            session.input(jump.program_bytes());
+            term.program_scrolled_at = Some(Instant::now());
+        } else {
+            view.parser.screen_mut().set_scrollback(jump.scroll());
+            term.scroll = view.parser.screen().scrollback();
+            ui.ctx().request_repaint();
+        }
+    }
     let show_cursor = term.scroll == 0 && !view.parser.screen().hide_cursor();
     if show_cursor && view.state == AttachState::Live {
         let (row, col) = view.parser.screen().cursor_position();
@@ -357,6 +381,15 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
         (screen.application_cursor(), screen.bracketed_paste())
     };
     let has_selection = term.selection.is_some();
+    let (page, own_history) = {
+        let view = session.view();
+        let screen = view.parser.screen();
+        (
+            usize::from(screen.size().0.get()),
+            !wheel_goes_to_program(screen),
+        )
+    };
+    let mut scroll = None;
     let mut toggle_dictation = false;
     let mut bytes = Vec::new();
     let mut copy = false;
@@ -387,7 +420,11 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
                     modifiers,
                     ..
                 } => {
-                    if let Some(b) = key_bytes(*key, *modifiers, app_cursor) {
+                    let from = scroll.unwrap_or(term.scroll);
+                    let moved = scroll_for_key(*key, *modifiers, from, page);
+                    if own_history && moved.is_some() {
+                        scroll = moved;
+                    } else if let Some(b) = key_bytes(*key, *modifiers, app_cursor) {
                         bytes.extend(b);
                     }
                 }
@@ -403,6 +440,10 @@ fn forward_input(ui: &Ui, term: &mut TermState) {
         let text = selection_text(session.view().parser.screen(), sel);
         ui.ctx().copy_text(text);
         term.copied_at = Some(Instant::now());
+        term.selection = None;
+    }
+    if let Some(scroll) = scroll {
+        term.scroll = scroll;
         term.selection = None;
     }
     if !bytes.is_empty() {
@@ -566,8 +607,108 @@ fn accept_dropped_files(ui: &Ui, response: &Response, term: &mut TermState) {
     }
 }
 
-/// What one wheel notch scrolls, as terminals report it to a program.
-const LINES_PER_NOTCH: f32 = 3.0;
+/// The two ends of the conversation.
+#[derive(Clone, Copy)]
+enum Jump {
+    Start,
+    Latest,
+}
+
+impl Jump {
+    fn scroll(self) -> usize {
+        match self {
+            Self::Start => usize::MAX,
+            Self::Latest => 0,
+        }
+    }
+
+    /// Ctrl+Home and Ctrl+End, which Claude Code's fullscreen mode takes as these jumps.
+    fn program_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Start => b"\x1b[1;5H",
+            Self::Latest => b"\x1b[1;5F",
+        }
+    }
+}
+
+/// How long the jump buttons stay after the wheel moves a full-screen program.
+const JUMP_BUTTONS: Duration = Duration::from_secs(4);
+
+/// Shown while reading back, over the top right corner of the terminal.
+fn show_jump_buttons(
+    ui: &mut Ui,
+    rect: Rect,
+    term: &TermState,
+    screen: &vt100::Screen,
+) -> Option<Jump> {
+    let to_program = wheel_goes_to_program(screen);
+    let keys = if to_program { "Ctrl" } else { "Shift" };
+    if to_program {
+        let left = JUMP_BUTTONS.checked_sub(term.program_scrolled_at?.elapsed())?;
+        ui.ctx().request_repaint_after(left);
+    } else if term.scroll == 0 {
+        return None;
+    }
+    let area = Rect::from_min_max(
+        pos2(rect.left(), rect.top() + PAD),
+        pos2(rect.right() - 2.0 * PAD, rect.bottom()),
+    );
+    let layout = egui::Layout::right_to_left(egui::Align::Min);
+    let mut jump = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
+        let latest = ui
+            .button("↓ Latest")
+            .on_hover_text(format!("Back to the latest output ({keys}+End)"));
+        if latest.clicked() {
+            jump = Some(Jump::Latest);
+        }
+        let start = ui
+            .button("↑ Start")
+            .on_hover_text(format!("Go to the start of the history ({keys}+Home)"));
+        if start.clicked() {
+            jump = Some(Jump::Start);
+        }
+    });
+    jump
+}
+
+/// Shift with the paging keys moves through the history, as in other terminals.
+fn scroll_for_key(key: Key, mods: Modifiers, scroll: usize, page: usize) -> Option<usize> {
+    if !mods.matches_exact(Modifiers::SHIFT) {
+        return None;
+    }
+    match key {
+        Key::PageUp => Some(scroll.saturating_add(page)),
+        Key::PageDown => Some(scroll.saturating_sub(page)),
+        Key::Home => Some(Jump::Start.scroll()),
+        Key::End => Some(Jump::Latest.scroll()),
+        _ => None,
+    }
+}
+
+/// How fast the wheel is spinning, so a long history does not take hundreds of notches.
+#[derive(Default)]
+struct WheelSpeed {
+    /// Lines scrolled lately; older ones fade out.
+    recent: f32,
+    at: Option<Instant>,
+}
+
+impl WheelSpeed {
+    const FADE_SECS: f32 = 0.3;
+    /// What a few unhurried notches add up to; past it each line counts for more.
+    const UNHURRIED_LINES: f32 = 6.0;
+    const MAX_BOOST: f32 = 10.0;
+
+    fn boost(&mut self, lines: f32, now: Instant) -> f32 {
+        let idle = self.at.map_or(f32::INFINITY, |at| {
+            now.saturating_duration_since(at).as_secs_f32()
+        });
+        self.at = Some(now);
+        self.recent = self.recent * (-idle / Self::FADE_SECS).exp() + lines.abs();
+        (self.recent / Self::UNHURRIED_LINES).clamp(1.0, Self::MAX_BOOST)
+    }
+}
 
 /// Whole steps of `step_px` in `delta_px` (up is positive), carrying the remainder.
 fn wheel_steps(rest: &mut f32, delta_px: f32, step_px: f32) -> i32 {
@@ -583,17 +724,17 @@ fn wheel_goes_to_program(screen: &vt100::Screen) -> bool {
     screen.alternate_screen() || screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
 }
 
-/// `notches` wheel steps (up is positive) at `cell` (row, col), in the form the program
-/// asked for: mouse reports when it tracks the mouse, otherwise arrow keys like xterm's
-/// alternate scroll.
-fn wheel_bytes(screen: &vt100::Screen, notches: i32, (row, col): Cell) -> Vec<u8> {
-    let up = notches > 0;
+/// Scrolls a program `lines` (up is positive) at `cell` (row, col), in the form it asked
+/// for: mouse reports when it tracks the mouse, otherwise arrow keys like xterm's
+/// alternate scroll. Claude Code moves one line per report, so each line sends one.
+fn wheel_bytes(screen: &vt100::Screen, lines: i32, (row, col): Cell) -> Vec<u8> {
+    let up = lines > 0;
     let mut out = Vec::new();
     if screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None {
         let key = if up { Key::ArrowUp } else { Key::ArrowDown };
         let arrow =
             key_bytes(key, Modifiers::NONE, screen.application_cursor()).unwrap_or_default();
-        for _ in 0..notches.unsigned_abs() * LINES_PER_NOTCH as u32 {
+        for _ in 0..lines.unsigned_abs() {
             out.extend(&arrow);
         }
         return out;
@@ -611,7 +752,7 @@ fn wheel_bytes(screen: &vt100::Screen, notches: i32, (row, col): Cell) -> Vec<u8
             vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
         }
     };
-    for _ in 0..notches.unsigned_abs() {
+    for _ in 0..lines.unsigned_abs() {
         out.extend(&report);
     }
     out
@@ -787,10 +928,7 @@ mod tests {
 
         let pager = screen_after("\x1b[?1049h\x1b[?1h");
         assert!(wheel_goes_to_program(pager.screen()));
-        assert_eq!(
-            wheel_bytes(pager.screen(), -1, (0, 0)),
-            b"\x1bOB\x1bOB\x1bOB"
-        );
+        assert_eq!(wheel_bytes(pager.screen(), -1, (0, 0)), b"\x1bOB");
     }
 
     #[test]
@@ -799,6 +937,28 @@ mod tests {
         assert_eq!(wheel_steps(&mut rest, 30.0, 20.0), 1);
         assert_eq!(wheel_steps(&mut rest, 10.0, 20.0), 1);
         assert_eq!(wheel_steps(&mut rest, -45.0, 20.0), -2);
+    }
+
+    #[test]
+    fn a_fast_spin_covers_more_than_the_same_notches_one_by_one() {
+        let start = Instant::now();
+        let travelled = |gap_ms: u64| -> f32 {
+            let mut speed = WheelSpeed::default();
+            (0..20)
+                .map(|n| 2.5 * speed.boost(2.5, start + Duration::from_millis(n * gap_ms)))
+                .sum()
+        };
+        assert_eq!(travelled(400), 50.0, "unhurried notches keep their size");
+        assert!(travelled(40) > 100.0, "{}", travelled(40));
+    }
+
+    #[test]
+    fn shift_paging_keys_move_through_the_history() {
+        let to = |key, mods| scroll_for_key(key, mods, 50, 40);
+        assert_eq!(to(Key::PageUp, Modifiers::SHIFT), Some(90));
+        assert_eq!(to(Key::PageDown, Modifiers::SHIFT), Some(10));
+        assert_eq!(to(Key::End, Modifiers::SHIFT), Some(0));
+        assert_eq!(to(Key::PageUp, Modifiers::NONE), None, "the program's key");
     }
 
     #[test]

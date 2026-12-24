@@ -27,9 +27,9 @@ const HEADER: usize = 9;
 /// hc refuses larger frames; anything past it means the stream is out of step.
 const MAX_PAYLOAD: usize = 16 << 20;
 const ATTACH_ID: u64 = 1;
-/// Lines of history hc paints first, and what the emulator keeps to scroll back.
+/// Lines of history asked of hc (it sends about 3000 at most) and kept to scroll back.
 /// Observers only read the live screen, so they keep none.
-const HISTORY_LINES: usize = 2000;
+const HISTORY_LINES: usize = 10_000;
 
 fn history(observe: bool) -> usize {
     if observe { 0 } else { HISTORY_LINES }
