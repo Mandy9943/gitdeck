@@ -420,6 +420,8 @@ fn a_conflicted_merge_is_resolved_or_aborted() {
     actions::stage_file(&repo, "both.txt").unwrap();
     let err = actions::continue_operation(&repo, RepoOperation::Merge).unwrap_err();
     assert!(err.contains("both.txt"), "{err}");
+    let err = actions::commit(&repo, "merge", false).unwrap_err();
+    assert!(err.contains("both.txt"), "{err}");
     actions::abort_operation(&repo, RepoOperation::Merge).unwrap();
 
     merge();
@@ -432,6 +434,9 @@ fn a_conflicted_merge_is_resolved_or_aborted() {
     assert!(!st.has_changes());
     assert_eq!(read(&repo, "both.txt"), "theirs\n");
     assert!(!repo.join("gone.txt").exists());
+
+    // Git still lists the file as resolved; a Markdown heading in it is not a marker.
+    commit_file(&repo, "both.txt", "Heading\n=======\n");
 }
 
 #[test]
