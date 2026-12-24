@@ -36,7 +36,7 @@ Es la etapa 2 de 4. Siguen: editor, inteligencia de código.
 
 ## Restricciones
 
-- Sin dependencias nuevas. Los avisos usan `notify-send`, ya instalado (0.8.8).
+- Sin dependencias nuevas.
 - Escritorio de referencia: GNOME 50 con Wayland.
 
 ## Enfoques considerados
@@ -108,7 +108,7 @@ TERMINALS · 1
   agente esperando y al cerrar GitDeck. Descartarlo no hace nada más.
 - **Apagarlos:** la campana del encabezado `AGENTS` los apaga y enciende, y se recuerda
   (`agent_notifications`, encendido por defecto).
-- Si `notify-send` no está o falla, se avisa una vez en la barra de estado y no se
+- Si el escritorio no muestra avisos, se avisa una vez en la barra de estado y no se
   reintenta hasta reabrir GitDeck.
 
 ### Clic en una ruta de la terminal
@@ -136,12 +136,13 @@ TERMINALS · 1
   como sin foco, y no marca agentes como vistos.
 - **Decidir los avisos** es una función pura: estados anteriores y actuales, foco y
   parentesco → avisos por mostrar y por retirar.
-- **Mostrarlos:** un servicio aparte corre `notify-send` fuera del hilo de la interfaz,
-  con `--print-id`, `--wait` y el hint `desktop-entry:gitdeck`, que es lo que permite a
-  GNOME asociar el aviso con la ventana. Se retira con `CloseNotification` por `gdbus`,
-  que `src/desktop.rs` ya usa. Reemplazar es retirar, esperar a que el proceso termine y
-  mostrar el nuevo: GNOME borra los avisos de la app cuando termina el proceso que creó
-  el primero.
+- **Mostrarlos:** un servicio aparte habla con el bus de sesión desde una conexión propia
+  (`src/session_bus.rs`, solo biblioteca estándar) y manda el hint
+  `desktop-entry:gitdeck`. El primer diseño usaba `notify-send --wait` y `gdbus`, y no
+  sirve: Ubuntu confina a `notify-send` con AppArmor y no le deja saber que el aviso se
+  cerró, y GNOME informa el cierre solo a quien lo envió y no deja que otro lo cierre.
+  Un aviso nuevo reemplaza al anterior con el mismo id. La conexión queda abierta: GNOME
+  borra los avisos de quien se va del bus.
 - **Clic:** el aviso se cerró sin que GitDeck lo retire y la ventana tomó el foco, con
   menos de un segundo entre ambos y en cualquier orden. Por eso, al tomar el foco,
   GitDeck espera ese segundo antes de retirarlo.

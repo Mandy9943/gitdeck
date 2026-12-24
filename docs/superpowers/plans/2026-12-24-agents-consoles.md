@@ -8,6 +8,10 @@
 
 **Tech Stack:** Rust 2024, eframe/egui 0.38, `notify-send` 0.8, `gdbus`. Sin dependencias nuevas.
 
+> **Cambio durante la ejecución:** los avisos no usan `notify-send` ni `gdbus`. GitDeck
+> habla directo con el bus de sesión (`src/session_bus.rs`); el diseño explica por qué.
+> Donde las tareas 1 y 6 dicen otra cosa, vale el diseño.
+
 **Spec:** `docs/superpowers/specs/2026-12-24-agents-consoles-design.md`
 
 ## Global Constraints

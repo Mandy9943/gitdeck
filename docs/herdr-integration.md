@@ -81,6 +81,23 @@ Notificaciones `{"method":"event","params":{seq,type,terminal,data}}`, más
 `seq` ≤ el del snapshot). `seq` se reinicia con cada proceso del core.
 Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Events".
 
+Se atienden en `logic` (`GitDeckApp::track_agents`), que `eframe` llama también con la
+ventana minimizada o tapada; `ui`, no.
+
+## Avisos de escritorio
+
+- Avisan los agentes que pasan a needs you o a done mientras la ventana no está al
+  frente. Los que lanzó otro agente avisan solo si te necesitan. Las reglas están en
+  `src/app/notices.rs`.
+- **Venir de `NoStatus` no avisa.** Al arrancar o reconectar, un agente pasa por ahí
+  antes de que se lea su estado: ya estaba así. Por lo mismo, una pantalla en blanco no
+  se toma como idle (`screen_activity`).
+- Hay un solo aviso para todos los agentes: GNOME, al hacer clic en uno, cierra todos
+  los de la app y no dice cuál fue. El clic se deduce de que el aviso se cierra y la
+  ventana toma el foco con menos de un segundo entre ambos.
+- GitDeck manda el aviso por su propia conexión al bus (`src/session_bus.rs`), que
+  mantiene abierta: GNOME solo le informa el cierre a quien lo envió.
+
 ## Estado del agente y label compartido
 
 - `status` es lo que el programa reporta por **OSC 7501**; hc nunca lo infiere.
@@ -91,7 +108,7 @@ Tabla de cómo aplicar cada tipo: `herdr-core/schema/README.md`, sección "Event
   con la ventana en foco, aunque el teclado esté en el otro lado. GitDeck no escribe ningún otro label.
 - **Carpeta del workspace como raíz.** Además de los repos, la carpeta abierta en
   GitDeck es una raíz más: un agente orquestador corriendo en la carpeta padre (que
-  no es repo) aparece en la tarjeta del workspace, arriba de los repos. El modal de
+  no es repo) aparece en la lista con el nombre de esa carpeta. El modal de
   nuevo agente deja elegir cualquier carpeta; Herdr usa el espacio cuyo `folder`
   coincide o crea uno con el nombre del repo o de la carpeta.
 - **Claude Code no reporta OSC 7501** (verificado el 2026-12-11: `status` null,
