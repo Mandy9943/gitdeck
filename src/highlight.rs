@@ -1,11 +1,13 @@
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId};
-use two_face::re_exports::syntect::easy::HighlightLines;
-use two_face::re_exports::syntect::highlighting::Theme;
-use two_face::re_exports::syntect::parsing::{SyntaxReference, SyntaxSet};
+use two_face::re_exports::syntect::highlighting::{
+    HighlightIterator, HighlightState, Highlighter as SyntectHighlighter, Theme,
+};
+use two_face::re_exports::syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use two_face::theme::{EmbeddedThemeName, extra as extra_themes};
 
 use crate::git::InlineSpan;
@@ -75,32 +77,21 @@ pub fn highlight_lines(path: &str, text: &str) -> Vec<Vec<(Color32, String)>> {
         return Vec::new();
     }
     let hl = get_highlighter();
-    let syntax = find_syntax(&hl.syntax_set, path);
-    let mut state = HighlightLines::new(syntax, &hl.theme);
-    let mut result = Vec::new();
-
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
-            result.push(vec![(DEFAULT_FG, line.to_owned())]);
-            continue;
-        }
-        match state.highlight_line(line, &hl.syntax_set) {
-            Ok(ranges) => {
-                let mut tokens = Vec::with_capacity(ranges.len());
-                for (style, piece) in ranges {
-                    let fg = style.foreground;
-                    let color = Color32::from_rgb(fg.r, fg.g, fg.b);
-                    tokens.push((color, piece.to_owned()));
-                }
-                result.push(tokens);
-            }
-            Err(_) => {
-                result.push(vec![(DEFAULT_FG, line.to_owned())]);
-            }
-        }
-    }
-    result
+    let highlighter = SyntectHighlighter::new(&hl.theme);
+    let mut state = LineState::at_start(hl, &highlighter, path);
+    text.split('\n')
+        .map(|raw_line| {
+            let mut rest = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            highlight_line(&highlighter, &hl.syntax_set, &mut state, rest)
+                .into_iter()
+                .map(|(color, len)| {
+                    let (token, after) = rest.split_at(len);
+                    rest = after;
+                    (color, token.to_owned())
+                })
+                .collect()
+        })
+        .collect()
 }
 
 pub fn build_diff_line_job(
@@ -217,74 +208,177 @@ pub fn build_diff_line_job(
     job
 }
 
-pub fn build_editor_job(path: &str, text: &str, font_size: f32) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
-    let font_id = FontId::monospace(font_size);
+#[derive(Clone, PartialEq)]
+struct LineState {
+    parse: ParseState,
+    highlight: HighlightState,
+}
 
-    if text.is_empty() {
-        return job;
+impl LineState {
+    fn at_start(hl: &Highlighter, highlighter: &SyntectHighlighter<'_>, path: &str) -> Self {
+        Self {
+            parse: ParseState::new(find_syntax(&hl.syntax_set, path)),
+            highlight: HighlightState::new(highlighter, ScopeStack::new()),
+        }
+    }
+}
+
+struct EditorLine {
+    text: String,
+    /// The state the line starts in; consecutive lines often share it.
+    start: Rc<LineState>,
+    /// Color and byte length of each token.
+    tokens: Vec<(Color32, usize)>,
+}
+
+/// Colors the text of an editor, and after an edit only the lines the edit affects.
+#[derive(Default)]
+pub struct EditorHighlighter {
+    lines: Vec<EditorLine>,
+}
+
+impl EditorHighlighter {
+    pub fn layout_job(&mut self, path: &str, text: &str, font_size: f32) -> LayoutJob {
+        self.update(path, text);
+
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let format = |color| TextFormat {
+            font_id: FontId::monospace(font_size),
+            color,
+            ..Default::default()
+        };
+        for (i, line) in self.lines.iter().enumerate() {
+            if i > 0 {
+                job.append("\n", 0.0, format(DEFAULT_FG));
+            }
+            let mut rest = line.text.as_str();
+            for &(color, len) in &line.tokens {
+                let (token, after) = rest.split_at(len);
+                job.append(token, 0.0, format(color));
+                rest = after;
+            }
+        }
+        job
     }
 
-    let hl = get_highlighter();
-    let syntax = find_syntax(&hl.syntax_set, path);
-    let mut state = HighlightLines::new(syntax, &hl.theme);
+    fn update(&mut self, path: &str, text: &str) {
+        let hl = get_highlighter();
+        let highlighter = SyntectHighlighter::new(&hl.theme);
+        let new: Vec<&str> = text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
 
-    let mut first = true;
-    for raw_line in text.split('\n') {
-        if !first {
-            job.append(
-                "\n",
-                0.0,
-                TextFormat {
-                    font_id: font_id.clone(),
-                    color: DEFAULT_FG,
-                    ..Default::default()
-                },
-            );
-        }
-        first = false;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
-            job.append(
-                line,
-                0.0,
-                TextFormat {
-                    font_id: font_id.clone(),
-                    color: DEFAULT_FG,
-                    ..Default::default()
-                },
-            );
-            continue;
-        }
-        match state.highlight_line(line, &hl.syntax_set) {
-            Ok(ranges) => {
-                for (style, piece) in ranges {
-                    let fg = style.foreground;
-                    job.append(
-                        piece,
-                        0.0,
-                        TextFormat {
-                            font_id: font_id.clone(),
-                            color: Color32::from_rgb(fg.r, fg.g, fg.b),
-                            ..Default::default()
-                        },
-                    );
+        let unchanged = self
+            .lines
+            .iter()
+            .zip(&new)
+            .take_while(|(old, new)| old.text == **new)
+            .count();
+        // The state after the last line is not kept, so lines added there start from it.
+        let first = unchanged.min(self.lines.len().saturating_sub(1));
+        let same_tail = self.lines[first..]
+            .iter()
+            .rev()
+            .zip(new[first..].iter().rev())
+            .take_while(|(old, new)| old.text == **new)
+            .count();
+        let tail_start = new.len() - same_tail;
+
+        let mut old = self.lines.split_off(first);
+        let mut state = match old.first() {
+            Some(line) => Rc::clone(&line.start),
+            None => Rc::new(LineState::at_start(hl, &highlighter, path)),
+        };
+        for (i, line) in new.iter().enumerate().skip(first) {
+            if i >= tail_start {
+                let same_line = old.len() - (new.len() - i);
+                if old[same_line].start == state {
+                    self.lines.extend(old.drain(same_line..));
+                    return;
                 }
             }
-            Err(_) => {
-                job.append(
-                    line,
-                    0.0,
-                    TextFormat {
-                        font_id: font_id.clone(),
-                        color: DEFAULT_FG,
-                        ..Default::default()
-                    },
-                );
-            }
+            let mut next = LineState::clone(&state);
+            let tokens = highlight_line(&highlighter, &hl.syntax_set, &mut next, line);
+            let next = if next == *state {
+                Rc::clone(&state)
+            } else {
+                Rc::new(next)
+            };
+            self.lines.push(EditorLine {
+                text: (*line).to_owned(),
+                start: std::mem::replace(&mut state, next),
+                tokens,
+            });
+        }
+    }
+}
+
+fn highlight_line(
+    highlighter: &SyntectHighlighter<'_>,
+    syntax_set: &SyntaxSet,
+    state: &mut LineState,
+    line: &str,
+) -> Vec<(Color32, usize)> {
+    if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return vec![(DEFAULT_FG, line.len())];
+    }
+    let Ok(ops) = state.parse.parse_line(line, syntax_set) else {
+        return vec![(DEFAULT_FG, line.len())];
+    };
+    HighlightIterator::new(&mut state.highlight, &ops, line, highlighter)
+        .map(|(style, piece)| {
+            let fg = style.foreground;
+            (Color32::from_rgb(fg.r, fg.g, fg.b), piece.len())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edited_text_is_colored_like_a_freshly_opened_one() {
+        let base = "fn a() {\n    let x = 1;\n}\n\nfn b() {\n    let s = \"hi\";\n}";
+        let edits = [
+            base.to_owned(),
+            base.replace("x = 1", "x = 12"),
+            // An open comment recolors everything below it, and closing it does so again.
+            base.replace("let x", "/* let x"),
+            base.replace("let x", "/* let */ x"),
+            base.replace("\n\n", "\n\n\n// new\n"),
+            base.replace("    let x = 1;\n", ""),
+            format!("// top\n{base}"),
+            format!("{base}\n/* tail"),
+            format!("{base}\n/* tail\nmore"),
+            base.replace('\n', "\r\n"),
+            "}\n}\n}".to_owned(),
+            "}\n}".to_owned(),
+            String::new(),
+            base.to_owned(),
+        ];
+        let mut edited = EditorHighlighter::default();
+        for text in edits {
+            let job = edited.layout_job("a.rs", &text, 13.0);
+            let fresh = EditorHighlighter::default().layout_job("a.rs", &text, 13.0);
+            assert!(
+                job == fresh,
+                "colored differently after editing to {text:?}"
+            );
         }
     }
 
-    job
+    #[test]
+    fn an_edit_keeps_the_lines_below_it() {
+        let mut highlighter = EditorHighlighter::default();
+        let last_line = |highlighter: &EditorHighlighter| {
+            highlighter.lines.last().expect("a line").text.as_ptr()
+        };
+        highlighter.update("a.rs", "let a = 1;\nlet b = 2;\nlet c = 3;");
+        let before = last_line(&highlighter);
+        highlighter.update("a.rs", "let a = 10;\nlet b = 2;\nlet c = 3;");
+        assert_eq!(last_line(&highlighter), before);
+    }
 }

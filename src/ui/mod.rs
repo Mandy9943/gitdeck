@@ -324,6 +324,7 @@ pub struct EditorRenderCache {
     pub cached_hash: u64,
     pub cached_font_bits: u32,
     pub cached_galley: Option<Arc<Galley>>,
+    pub highlighter: highlight::EditorHighlighter,
 }
 
 impl EditorRenderCache {
@@ -342,7 +343,7 @@ impl EditorRenderCache {
         {
             return Arc::clone(galley);
         }
-        let job = highlight::build_editor_job(path, text, font_size);
+        let job = self.highlighter.layout_job(path, text, font_size);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         self.cached_hash = text_hash;
         self.cached_font_bits = font_bits;
@@ -372,6 +373,7 @@ impl EditorBuffer {
                 cached_hash: 0,
                 cached_font_bits: 0,
                 cached_galley: None,
+                highlighter: Default::default(),
             },
         };
         buf.rebuild_gutter();
