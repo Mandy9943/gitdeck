@@ -322,6 +322,8 @@ impl GitDeckApp {
                         base: String::new(),
                     });
                 }
+                UiCommand::PaneClicked(side) => self.panes.focus(side),
+                UiCommand::MoveTab(id) => self.panes.move_to_other(&mut self.tabs, id),
                 UiCommand::SelectTab(idx) => {
                     if let Some(id) = self.tabs.get(idx).map(|t| t.id) {
                         self.show_tab(id);

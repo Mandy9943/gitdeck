@@ -1,10 +1,14 @@
 use egui::{
-    CornerRadius, FontId, Frame, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui,
+    CornerRadius, FontId, Frame, Id, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui,
 };
 
 use crate::theme;
 use crate::ui::search_highlight;
 use crate::ui::{OpenTab, UiCommand};
+
+pub fn editor_id(tab_id: u64) -> Id {
+    Id::unique(("editor", tab_id))
+}
 
 pub fn show_editor_view(
     ui: &mut Ui,
@@ -120,7 +124,9 @@ pub fn show_editor_view(
                             [avail_w, ui.available_height().max(360.0)],
                             TextEdit::multiline(text_buf)
                                 .font(FontId::monospace(font_size))
+                                .id(editor_id(tab.id))
                                 .code_editor()
+                                .cursor_at_end(false)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(6, 2))
                                 .frame(Frame::NONE)

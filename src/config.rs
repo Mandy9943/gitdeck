@@ -17,6 +17,8 @@ pub struct AppConfig {
     /// Map of canonical/display workspace path -> list of disabled repo relative paths.
     pub disabled_repos: HashMap<String, Vec<String>>,
     pub split_diff: bool,
+    /// Share of the central area that the left side takes, when both are shown.
+    pub pane_split: f32,
     pub font_size: f32,
     pub sidebar_width: f32,
     pub history_height: f32,
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             recent_workspaces: Vec::new(),
             disabled_repos: HashMap::new(),
             split_diff: true,
+            pane_split: 0.5,
             font_size: 13.0,
             sidebar_width: 360.0,
             history_height: 260.0,

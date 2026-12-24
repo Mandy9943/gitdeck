@@ -177,13 +177,17 @@ pub fn take_dictation_toggle(ctx: &Context) -> bool {
         .unwrap_or(false)
 }
 
+pub fn terminal_id(address: &str) -> Id {
+    Id::unique(("agent_terminal", address))
+}
+
 /// The terminal fills the rest of `ui`. It attaches once it knows its size in cells.
 pub fn show_terminal(ui: &mut Ui, term: &mut TermState, address: &str, font_size: f32) {
     let font = FontId::monospace(font_size);
     let (cell_w, cell_h) = ui
         .ctx()
         .fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
-    let id = Id::unique(("agent_terminal", address));
+    let id = terminal_id(address);
     let rect = ui.available_rect_before_wrap();
     let response = ui.interact(rect, id, Sense::click_and_drag());
     ui.advance_cursor_after_rect(rect);
@@ -1039,7 +1043,7 @@ mod tests {
             ..TermState::new()
         };
         let (mut a, mut b) = (idle(), idle());
-        let focused = Id::unique(("agent_terminal", "a"));
+        let focused = terminal_id("a");
         for _ in 0..2 {
             ctx.memory_mut(|m| m.request_focus(focused));
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

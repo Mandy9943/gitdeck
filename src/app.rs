@@ -1,7 +1,7 @@
 mod agents;
 mod commands;
 mod dictation;
-mod panes;
+pub mod panes;
 mod tabs;
 mod worker_events;
 
@@ -43,6 +43,7 @@ use crate::ui::diff_view;
 use crate::ui::graph;
 use crate::ui::image_view::ImageTabState;
 use crate::ui::modals;
+use crate::ui::panes as panes_view;
 use crate::ui::sidebar;
 use crate::ui::term_text::paths_text;
 use crate::ui::toolbar;
@@ -812,6 +813,7 @@ impl eframe::App for GitDeckApp {
 
         let prev_sidebar_w = self.config.sidebar_width;
         let prev_history_h = self.config.history_height;
+        let prev_pane_split = self.config.pane_split;
 
         toolbar::show_toolbar(
             ui,
@@ -853,11 +855,11 @@ impl eframe::App for GitDeckApp {
             );
         }
 
-        let focused_idx = self.focused_idx();
-        diff_view::show_central_area(
+        panes_view::show_central_area(
             ui,
             &mut self.tabs,
-            focused_idx,
+            &mut self.panes,
+            &mut self.config.pane_split,
             &self.repos,
             self.config.split_diff,
             self.config.font_size,
@@ -869,6 +871,7 @@ impl eframe::App for GitDeckApp {
 
         if (self.config.sidebar_width - prev_sidebar_w).abs() > 1.0
             || (self.config.history_height - prev_history_h).abs() > 1.0
+            || self.config.pane_split != prev_pane_split
         {
             self.layout_dirty = true;
         }

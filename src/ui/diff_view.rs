@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Label, Layout, Margin,
     Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, UiBuilder, pos2,
     vec2,
 };
@@ -15,212 +15,245 @@ use crate::git::{
 };
 use crate::highlight;
 use crate::theme;
+use crate::ui::agent_term;
 use crate::ui::agent_view;
 use crate::ui::editor_view;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
+use crate::ui::panes::effective_split;
 use crate::ui::search_highlight;
-use crate::ui::{OpenTab, RepoUiState, TabMode, TabScope, UiCommand, file_location_menu};
+use crate::ui::{OpenTab, RepoUiState, Side, TabMode, TabScope, UiCommand, file_location_menu};
 use crate::worker::{GitActionKind, OpenTarget};
 
 #[allow(clippy::too_many_arguments)]
-pub fn show_central_area(
+pub fn show_pane(
     ui: &mut Ui,
+    side: Side,
     tabs: &mut [OpenTab],
-    active_tab: Option<usize>,
-    repos: &[RepoUiState],
+    active: Option<u64>,
+    focused: bool,
     split_diff: bool,
     font_size: f32,
     herdr_terminals: &[Terminal],
     commands: &mut Vec<UiCommand>,
 ) {
-    let central_frame = Frame::NONE
-        .fill(theme::BG_EDITOR)
-        .inner_margin(Margin::ZERO);
-    egui::CentralPanel::default()
-        .frame(central_frame)
-        .show(ui, |ui| {
-            if tabs.is_empty() {
-                show_welcome_state(ui, repos, commands);
-                return;
-            }
-
-            // 1) Tab Bar
-            show_tab_bar(ui, tabs, active_tab, commands);
-
-            let Some(idx) = active_tab.filter(|&i| i < tabs.len()) else {
-                return;
-            };
-
-            let tab = &mut tabs[idx];
-
-            if let Some(agent) = tab.agent.as_mut() {
-                let terminal = herdr_terminals.iter().find(|t| t.address == agent.address);
-                agent_view::show_agent_tab(ui, agent, terminal, font_size, commands);
-                return;
-            }
-
-            // 2) Sub-header / breadcrumb + actions
-            tab.show_split(split_diff);
-            show_tab_subheader(ui, idx, tab, commands);
-
-            // 3) Optional search bar (Ctrl+F)
-            if tab.search_open {
-                if tab.search_key != tab.search_key() {
-                    recompute_search_matches(tab);
-                }
-                show_search_bar(ui, tab);
-            }
-
-            if tab.loading {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Loading diff...").color(theme::TEXT_MUTED));
-                });
-                return;
-            }
-
-            if let Some(err) = &tab.error {
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("Failed to load diff")
-                                .strong()
-                                .color(theme::STATUS_ERROR),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(err).small().color(theme::TEXT_MUTED));
-                    });
-                });
-                return;
-            }
-
-            if tab.mode == TabMode::Edit {
-                editor_view::show_editor_view(ui, idx, tab, font_size, commands);
-                return;
-            }
-
-            if tab.mode == TabMode::Preview {
-                show_markdown_preview(ui, tab, font_size);
-                return;
-            }
-
-            let Some(doc) = tab.doc.as_ref() else {
-                return;
-            };
-
-            if let Some(image) = tab.image.as_mut() {
-                image_view::show_image_view(ui, tab.id, image);
-                return;
-            }
-
-            if doc.is_binary {
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Binary file ({}) — diff view skipped",
-                                format_bytes(doc.file_size_bytes)
-                            ))
-                            .color(theme::TEXT_PRIMARY),
-                        );
-                        if tab.source.shows_working_copy() {
-                            ui.add_space(6.0);
-                            if ui.button("Open with Default App").clicked() {
-                                commands.push(UiCommand::OpenFile {
-                                    repo_root: tab.repo_root.clone(),
-                                    path: tab.source.file_path().to_owned(),
-                                    target: OpenTarget::DefaultApp,
-                                });
-                            }
-                        }
-                    });
-                });
-                return;
-            }
-
-            if doc.is_too_large {
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Large file ({}) exceeds 2 MB auto-diff limit",
-                                format_bytes(doc.file_size_bytes)
-                            ))
-                            .color(theme::STATUS_MODIFIED),
-                        );
-                        ui.add_space(6.0);
-                        if ui.button("Load anyway").clicked() {
-                            commands.push(UiCommand::OpenDiff {
-                                repo_root: tab.repo_root.clone(),
-                                repo_name: tab.repo_name.clone(),
-                                source: tab.source.clone(),
-                                force_large: true,
-                                start_in_edit: false,
-                            });
-                        }
-                    });
-                });
-                return;
-            }
-
-            if doc.rows.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.label(
-                        RichText::new("File is empty or has no textual differences.")
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
-                return;
-            }
-
-            let search_query = if tab.search_open {
-                tab.search_query.as_str()
-            } else {
-                ""
-            };
-            let current_match = tab
-                .search_open
-                .then(|| tab.search_matches.get(tab.search_idx).copied())
-                .flatten();
-            let mut scroll_to_row = tab.scroll_to_row.take();
-            let mut h_scroll = tab.h_scroll;
-            let hunks = HunkButtons::of(tab, doc);
-            if split_diff {
-                show_split_diff(
-                    ui,
-                    tab.id,
-                    &doc.rows,
-                    &tab.left_highlighted,
-                    &tab.right_highlighted,
-                    &mut scroll_to_row,
-                    search_query,
-                    current_match,
-                    font_size,
-                    &mut h_scroll,
-                    hunks.as_ref(),
-                    commands,
-                );
-            } else {
-                show_inline_diff(
-                    ui,
-                    tab.id,
-                    &doc.inline_rows,
-                    &tab.left_highlighted,
-                    &tab.right_highlighted,
-                    &mut scroll_to_row,
-                    search_query,
-                    current_match,
-                    font_size,
-                    &mut h_scroll,
-                    hunks.as_ref(),
-                    commands,
-                );
-            }
-            tab.h_scroll = h_scroll;
-        });
+    show_tab_bar(ui, side, tabs, active, focused, commands);
+    let Some(idx) = tabs.iter().position(|t| Some(t.id) == active) else {
+        return;
+    };
+    let tab = &mut tabs[idx];
+    if std::mem::take(&mut tab.just_shown) {
+        give_keyboard(ui.ctx(), tab);
+    }
+    // An id of the tab's own keeps its scroll position when it moves to the other side.
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .scope_id(Id::unique(("tab_body", tab.id)))
+            .max_rect(ui.available_rect_before_wrap()),
+    );
+    show_tab_body(
+        &mut body,
+        idx,
+        tab,
+        split_diff,
+        font_size,
+        herdr_terminals,
+        commands,
+    );
 }
 
-fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiCommand>) {
+/// The keyboard goes to the terminal or the editor of a tab that was just shown. Any
+/// other tab takes it away from the terminal that had it.
+fn give_keyboard(ctx: &egui::Context, tab: &OpenTab) {
+    let target = match &tab.agent {
+        Some(agent) => Some(agent_term::terminal_id(&agent.address)),
+        None if tab.mode == TabMode::Edit && tab.editor.is_some() && !tab.loading => {
+            Some(editor_view::editor_id(tab.id))
+        }
+        None => None,
+    };
+    ctx.memory_mut(|m| match (target, m.focused()) {
+        (Some(id), _) => m.request_focus(id),
+        (None, Some(id)) => m.surrender_focus(id),
+        (None, None) => {}
+    });
+}
+
+fn show_tab_body(
+    ui: &mut Ui,
+    idx: usize,
+    tab: &mut OpenTab,
+    split_diff: bool,
+    font_size: f32,
+    herdr_terminals: &[Terminal],
+    commands: &mut Vec<UiCommand>,
+) {
+    if let Some(agent) = tab.agent.as_mut() {
+        let terminal = herdr_terminals.iter().find(|t| t.address == agent.address);
+        agent_view::show_agent_tab(ui, agent, terminal, font_size, commands);
+        return;
+    }
+
+    // Sub-header / breadcrumb + actions
+    tab.show_split(effective_split(split_diff, ui.available_width()));
+    show_tab_subheader(ui, idx, tab, commands);
+
+    // Optional search bar (Ctrl+F)
+    if tab.search_open {
+        if tab.search_key != tab.search_key() {
+            recompute_search_matches(tab);
+        }
+        show_search_bar(ui, tab);
+    }
+
+    if tab.loading {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("Loading diff...").color(theme::TEXT_MUTED));
+        });
+        return;
+    }
+
+    if let Some(err) = &tab.error {
+        ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("Failed to load diff")
+                        .strong()
+                        .color(theme::STATUS_ERROR),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).small().color(theme::TEXT_MUTED));
+            });
+        });
+        return;
+    }
+
+    if tab.mode == TabMode::Edit {
+        editor_view::show_editor_view(ui, idx, tab, font_size, commands);
+        return;
+    }
+
+    if tab.mode == TabMode::Preview {
+        show_markdown_preview(ui, tab, font_size);
+        return;
+    }
+
+    let Some(doc) = tab.doc.as_ref() else {
+        return;
+    };
+
+    if let Some(image) = tab.image.as_mut() {
+        image_view::show_image_view(ui, tab.id, image);
+        return;
+    }
+
+    if doc.is_binary {
+        ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Binary file ({}) — diff view skipped",
+                        format_bytes(doc.file_size_bytes)
+                    ))
+                    .color(theme::TEXT_PRIMARY),
+                );
+                if tab.source.shows_working_copy() {
+                    ui.add_space(6.0);
+                    if ui.button("Open with Default App").clicked() {
+                        commands.push(UiCommand::OpenFile {
+                            repo_root: tab.repo_root.clone(),
+                            path: tab.source.file_path().to_owned(),
+                            target: OpenTarget::DefaultApp,
+                        });
+                    }
+                }
+            });
+        });
+        return;
+    }
+
+    if doc.is_too_large {
+        ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Large file ({}) exceeds 2 MB auto-diff limit",
+                        format_bytes(doc.file_size_bytes)
+                    ))
+                    .color(theme::STATUS_MODIFIED),
+                );
+                ui.add_space(6.0);
+                if ui.button("Load anyway").clicked() {
+                    commands.push(UiCommand::OpenDiff {
+                        repo_root: tab.repo_root.clone(),
+                        repo_name: tab.repo_name.clone(),
+                        source: tab.source.clone(),
+                        force_large: true,
+                        start_in_edit: false,
+                    });
+                }
+            });
+        });
+        return;
+    }
+
+    if doc.rows.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                RichText::new("File is empty or has no textual differences.")
+                    .color(theme::TEXT_MUTED),
+            );
+        });
+        return;
+    }
+
+    let search_query = if tab.search_open {
+        tab.search_query.as_str()
+    } else {
+        ""
+    };
+    let current_match = tab
+        .search_open
+        .then(|| tab.search_matches.get(tab.search_idx).copied())
+        .flatten();
+    let mut scroll_to_row = tab.scroll_to_row.take();
+    let mut h_scroll = tab.h_scroll;
+    let hunks = HunkButtons::of(tab, doc);
+    if tab.split_diff {
+        show_split_diff(
+            ui,
+            tab.id,
+            &doc.rows,
+            &tab.left_highlighted,
+            &tab.right_highlighted,
+            &mut scroll_to_row,
+            search_query,
+            current_match,
+            font_size,
+            &mut h_scroll,
+            hunks.as_ref(),
+            commands,
+        );
+    } else {
+        show_inline_diff(
+            ui,
+            tab.id,
+            &doc.inline_rows,
+            &tab.left_highlighted,
+            &tab.right_highlighted,
+            &mut scroll_to_row,
+            search_query,
+            current_match,
+            font_size,
+            &mut h_scroll,
+            hunks.as_ref(),
+            commands,
+        );
+    }
+    tab.h_scroll = h_scroll;
+}
+
+pub fn show_welcome_state(ui: &mut Ui, repos: &[RepoUiState], commands: &mut Vec<UiCommand>) {
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(24.0);
@@ -335,8 +368,10 @@ fn show_shortcuts_card(ui: &mut Ui) {
 
 fn show_tab_bar(
     ui: &mut Ui,
+    side: Side,
     tabs: &[OpenTab],
-    active_tab: Option<usize>,
+    active: Option<u64>,
+    focused: bool,
     commands: &mut Vec<UiCommand>,
 ) {
     Frame::NONE
@@ -345,12 +380,13 @@ fn show_tab_bar(
         .inner_margin(Margin::symmetric(4, 0))
         .show(ui, |ui| {
             ScrollArea::horizontal()
-                .id_salt("tabs_bar_scroll")
+                .id_salt(("tabs_bar_scroll", side))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        for (idx, tab) in tabs.iter().enumerate() {
-                            let is_active = active_tab == Some(idx);
+                        let of_side = || tabs.iter().enumerate().filter(|(_, t)| t.side == side);
+                        for (idx, tab) in of_side() {
+                            let is_active = active == Some(tab.id);
                             let bg = if is_active {
                                 theme::BG_EDITOR
                             } else {
@@ -393,7 +429,9 @@ fn show_tab_bar(
                                             commands.push(UiCommand::CloseTab(idx));
                                         }
                                         label_resp.context_menu(|ui| {
-                                            tab_context_menu(ui, idx, tab, tabs.len(), commands);
+                                            let after = of_side().filter(|(i, _)| *i > idx).count();
+                                            let others = of_side().count() - 1;
+                                            tab_context_menu(ui, idx, tab, others, after, commands);
                                         });
                                         if icons::glyph_button(
                                             ui,
@@ -411,10 +449,18 @@ fn show_tab_bar(
                                 .response;
 
                             if is_active {
+                                if tab.just_shown {
+                                    resp.scroll_to_me(None);
+                                }
+                                let accent = if focused {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BORDER_STRONG
+                                };
                                 ui.painter().hline(
                                     resp.rect.x_range(),
                                     resp.rect.top() + 1.0,
-                                    Stroke::new(2.0, theme::ACCENT),
+                                    Stroke::new(2.0, accent),
                                 );
                             }
                             if resp.middle_clicked() {
@@ -430,7 +476,8 @@ fn tab_context_menu(
     ui: &mut Ui,
     idx: usize,
     tab: &OpenTab,
-    tab_count: usize,
+    others: usize,
+    after: usize,
     commands: &mut Vec<UiCommand>,
 ) {
     let items = [
@@ -438,13 +485,13 @@ fn tab_context_menu(
         (
             "Close Others",
             "",
-            tab_count > 1,
+            others > 0,
             UiCommand::CloseTabs(tab.side, TabScope::Others(idx)),
         ),
         (
             "Close to the Right",
             "",
-            idx + 1 < tab_count,
+            after > 0,
             UiCommand::CloseTabs(tab.side, TabScope::ToTheRight(idx)),
         ),
         (
@@ -466,6 +513,12 @@ fn tab_context_menu(
             commands.push(command);
             ui.close();
         }
+    }
+    ui.separator();
+    let move_button = egui::Button::new("Move to Other Side").shortcut_text("Ctrl+Shift+M");
+    if ui.add(move_button).clicked() {
+        commands.push(UiCommand::MoveTab(tab.id));
+        ui.close();
     }
     if let Some(agent) = &tab.agent {
         ui.separator();

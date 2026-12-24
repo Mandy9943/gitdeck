@@ -81,6 +81,7 @@ impl GitDeckApp {
             orig_path: None,
         };
         let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, false);
+        tab.side = Side::Right;
         tab.title = title;
         tab.subtitle = "Herdr agent".to_owned();
         tab.loading = false;

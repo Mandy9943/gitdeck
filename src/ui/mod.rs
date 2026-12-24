@@ -7,6 +7,7 @@ pub mod graph;
 pub mod icons;
 pub mod image_view;
 pub mod modals;
+pub mod panes;
 pub mod search_highlight;
 pub mod sidebar;
 pub mod term_text;
@@ -157,6 +158,9 @@ pub enum UiCommand {
     QuitWithoutSaving,
     OpenBranchDropdown(PathBuf),
     OpenCreateBranchModal(PathBuf),
+    /// A click inside a side, which takes the focus.
+    PaneClicked(Side),
+    MoveTab(u64),
     SelectTab(usize),
     CloseTab(usize),
     CloseTabs(Side, TabScope),
@@ -438,7 +442,7 @@ fn hash_str(s: &str) -> u64 {
 }
 
 /// The two groups of tabs, next to each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Left,
     Right,
