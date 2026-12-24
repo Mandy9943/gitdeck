@@ -120,6 +120,10 @@ impl GitDeckApp {
             .filter(|p| p.exists())
             .or_else(|| config.last_workspace.clone().filter(|p| p.exists()));
 
+        let started_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+
         let mut app = Self {
             workspace_input: initial_ws
                 .as_ref()
@@ -155,13 +159,9 @@ impl GitDeckApp {
             herdr_terminals: Vec::new(),
             herdr_agents: HashMap::new(),
             agent_watch: AgentWatch::default(),
-            child_tabs: ChildTabs::new(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64),
-            ),
+            child_tabs: ChildTabs::new(started_ms),
             notices,
-            notice_board: NoticeBoard::default(),
+            notice_board: NoticeBoard::new(started_ms),
             config,
             dictation: None,
             dictation_session: None,

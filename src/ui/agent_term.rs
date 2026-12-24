@@ -136,7 +136,6 @@ impl TermState {
         }
     }
 
-    /// The file path clicked in the output since the last call.
     /// The file or folder just clicked in the output, and the line it was named with.
     pub fn take_clicked_path(&mut self) -> Option<(PathBuf, Option<usize>)> {
         self.clicked_path.take()

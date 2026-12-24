@@ -90,7 +90,9 @@ ventana minimizada o tapada; `ui`, no.
   frente. Los que lanzó otro agente avisan solo si te necesitan. Las reglas están en
   `src/app/notices.rs`.
 - **Venir de `NoStatus` no avisa.** Al arrancar o reconectar, un agente pasa por ahí
-  antes de que se lea su estado: ya estaba así. Por lo mismo, una pantalla en blanco no
+  antes de que se lea su estado: ya estaba así. La excepción es un agente creado después
+  de abrir GitDeck, por ejemplo el que arranca preguntando si confiás en la carpeta. Por
+  lo mismo, una pantalla en blanco no
   se toma como idle (`screen_activity`).
 - Hay un solo aviso para todos los agentes: GNOME, al hacer clic en uno, cierra todos
   los de la app y no dice cuál fue. El clic se deduce de que el aviso se cierra y la

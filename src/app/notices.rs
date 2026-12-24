@@ -5,7 +5,7 @@
 //! one is clicked, so with several nobody could tell which one it was. It also does not
 //! report the click itself, only that the notice closed and the window took the focus.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gitdeck::herdr::model::{AgentState, Terminal};
@@ -36,7 +36,12 @@ struct Waiting {
 
 #[derive(Default)]
 pub struct NoticeBoard {
+    /// When GitDeck started: an agent created later is news from its first state.
+    since_ms: u64,
     last: HashMap<String, AgentState>,
+    /// Every agent whose state was known at some point; unlike `last`, it outlives a
+    /// reconnection.
+    met: HashSet<String>,
     /// The agents that turned to you since the window lost the focus.
     waiting: Vec<Waiting>,
     shown: bool,
@@ -45,6 +50,13 @@ pub struct NoticeBoard {
 }
 
 impl NoticeBoard {
+    pub fn new(since_ms: u64) -> Self {
+        Self {
+            since_ms,
+            ..Self::default()
+        }
+    }
+
     /// `agents` come in the order of the panel, where those that need you go first.
     /// `closed` says that the notice went away without GitDeck asking for it.
     pub fn step(
@@ -90,23 +102,33 @@ impl NoticeBoard {
         self.shown && self.front_since.is_some()
     }
 
-    /// The agents that just turned to you. One whose state was not known yet did not.
+    /// The agents that just turned to you. One whose state was not known yet was already
+    /// like that, unless it is new.
     fn turned_to_you(&mut self, agents: &[(&Terminal, String)]) -> Vec<String> {
         let states = agents
             .iter()
             .map(|(t, _)| (t.address.clone(), t.agent_state()))
             .collect();
         let before = std::mem::replace(&mut self.last, states);
-        agents
+        let turned = agents
             .iter()
             .filter(|(t, _)| {
                 let known = before
                     .get(&t.address)
                     .filter(|s| **s != AgentState::NoStatus);
-                deserves_notice(t) && known.is_some_and(|s| *s != t.agent_state())
+                let changed = match known {
+                    Some(state) => *state != t.agent_state(),
+                    None => t.created_ms >= self.since_ms && !self.met.contains(&t.address),
+                };
+                deserves_notice(t) && changed
             })
             .map(|(t, _)| t.address.clone())
-            .collect()
+            .collect();
+        let known = agents
+            .iter()
+            .filter(|(t, _)| t.agent_state() != AgentState::NoStatus);
+        self.met.extend(known.map(|(t, _)| t.address.clone()));
+        turned
     }
 
     /// `waiting` stays as it was before the focus came back, because an agent on screen
@@ -212,7 +234,7 @@ mod tests {
     impl Desk {
         fn new() -> Self {
             Self {
-                board: NoticeBoard::default(),
+                board: NoticeBoard::new(1000),
                 start: Instant::now(),
                 ms: 0,
             }
@@ -267,6 +289,19 @@ mod tests {
         );
         assert_eq!(desk.away(&[]), Some(NoticeAction::Withdraw));
         assert_eq!(desk.away(&[agent("web", NeedsYou)]), None);
+    }
+
+    #[test]
+    fn an_agent_started_meanwhile_that_asks_right_away_notifies() {
+        let new = |state| Terminal {
+            created_ms: 2000,
+            ..agent("web", state)
+        };
+        let mut desk = Desk::new();
+        assert_eq!(desk.away(&[new(NoStatus)]), None);
+        assert_eq!(desk.away(&[new(NeedsYou)]), show("repo · web", "Needs you"));
+        assert_eq!(desk.away(&[]), Some(NoticeAction::Withdraw));
+        assert_eq!(desk.away(&[new(NeedsYou)]), None, "only a reconnection");
     }
 
     #[test]
