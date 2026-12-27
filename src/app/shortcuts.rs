@@ -20,6 +20,7 @@ pub enum GlobalShortcut {
     ToggleMaximized,
     NewTerminal,
     Dictate,
+    OpenFile,
 }
 
 impl GlobalShortcut {
@@ -27,6 +28,7 @@ impl GlobalShortcut {
         if modifiers.matches_exact(Modifiers::COMMAND) {
             return match key {
                 Key::Tab => Some(Self::NextTab),
+                Key::P => Some(Self::OpenFile),
                 Key::Num1 => Some(Self::FocusSide(Side::Left)),
                 Key::Num2 => Some(Self::FocusSide(Side::Right)),
                 _ => None,
@@ -105,6 +107,7 @@ impl GitDeckApp {
                     commands.push(UiCommand::NewTerminal(folder));
                 }
             }
+            GlobalShortcut::OpenFile => self.open_palette(""),
             GlobalShortcut::Dictate => {
                 let live = |address: &String| {
                     self.agent_tab_index(address)
@@ -154,6 +157,10 @@ impl GitDeckApp {
             )
         });
 
+        // Terminals keep it: agents use it.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
+            self.open_palette(":");
+        }
         if ctrl_r {
             commands.push(UiCommand::RefreshAll);
         }
@@ -239,6 +246,16 @@ mod tests {
         let (taken, left) = take_from(&ctx, &held);
         assert_eq!(taken, vec![GlobalShortcut::NextTab]);
         assert!(left.is_empty(), "a repeat does not leak either");
+    }
+
+    #[test]
+    fn a_file_can_be_opened_from_a_terminal() {
+        let ctx = egui::Context::default();
+        let go_to_line = press(Key::G, Modifiers::COMMAND);
+        let pressed = [press(Key::P, Modifiers::COMMAND), go_to_line.clone()];
+        let (taken, left) = take_from(&ctx, &pressed);
+        assert_eq!(taken, vec![GlobalShortcut::OpenFile]);
+        assert_eq!(left, vec![go_to_line], "agents use Ctrl+G");
     }
 
     #[test]

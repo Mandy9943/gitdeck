@@ -8,6 +8,7 @@ use crate::git::ChangeKind;
 use crate::git::hunk::HunkAction;
 use crate::git::worktree::{TreeRoot, join_rel};
 use crate::theme;
+use crate::ui::palette::show_palette;
 use crate::ui::{ModalState, UiCommand};
 use crate::worker::GitActionKind;
 
@@ -20,6 +21,7 @@ pub fn show_modals(ctx: &Context, modal: &mut Option<ModalState>, commands: &mut
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
 
     match state {
+        ModalState::Palette(palette) => close = show_palette(ctx, palette, commands),
         ModalState::DictationModel { address, progress } => {
             let address = address.clone();
             let downloading = matches!(

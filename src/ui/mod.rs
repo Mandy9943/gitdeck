@@ -8,6 +8,7 @@ pub mod graph;
 pub mod icons;
 pub mod image_view;
 pub mod modals;
+pub mod palette;
 pub mod panes;
 pub mod search_highlight;
 pub mod sidebar;
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Galley, RichText, Ui};
 
+use crate::git::files::FoundFile;
 use crate::git::hunk::HunkRef;
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, ConflictSide, DiffDocument, DiffSource, FileChange,
@@ -36,6 +38,7 @@ use crate::theme;
 use crate::ui::agent_view::AgentTabState;
 use crate::ui::change_marks::{ChangeMark, change_marks};
 use crate::ui::image_view::ImageTabState;
+use crate::ui::palette::PaletteState;
 use crate::worker::{EditorSeed, GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
@@ -66,6 +69,14 @@ pub enum UiCommand {
         address: String,
     },
     OpenNewAgentModal(PathBuf),
+    /// A file chosen by name.
+    OpenFound {
+        file: FoundFile,
+        line: Option<usize>,
+        other_side: bool,
+    },
+    /// In the file on the focused side.
+    GoToLine(usize),
     AgentInterrupt(String),
     /// Starts or stops dictating into this agent.
     ToggleDictation(String),
@@ -786,6 +797,7 @@ pub enum TabScope {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    Palette(PaletteState),
     DictationModel {
         /// The agent that asked to dictate; dictation starts there once the model is in.
         address: String,

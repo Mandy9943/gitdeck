@@ -242,6 +242,9 @@ impl GitDeckApp {
                 WorkerEvent::ImagesPicked { address, paths } => {
                     self.paste_into_agent(&address, &paths);
                 }
+                WorkerEvent::FilesListed { seq, files, errors } => {
+                    self.files_listed(seq, files, errors);
+                }
                 WorkerEvent::OpenFileFinished(Ok(())) => {}
                 WorkerEvent::OpenFileFinished(Err(err)) => {
                     self.push_toast("Could not open file".to_owned(), Some(err), true);

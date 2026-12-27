@@ -12,6 +12,7 @@ use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::desktop;
+use crate::git::files::{self, FoundFile};
 use crate::git::hunk::{HunkAction, HunkRef, apply_hunk};
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, ConflictSide, DiffDocument, DiffSource, FileChange,
@@ -22,7 +23,7 @@ use crate::highlight::{self, EditorHighlighter};
 use gitdeck::media::{self, ImagePreview};
 
 const WORKER_THREADS: usize = 4;
-const PARALLEL_FETCHES: usize = 4;
+const PARALLEL_REPOS: usize = 4;
 const MAX_DISCOVERY_DEPTH: usize = 4;
 const MAX_WATCHED_DIRS: usize = 2000;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(350);
@@ -196,6 +197,11 @@ pub enum WorkerRequest {
     },
     /// An absolute path clicked in an agent terminal.
     OpenPath(PathBuf),
+    ListFiles {
+        seq: u64,
+        repos: Vec<PathBuf>,
+        workspace: PathBuf,
+    },
     ListDir {
         generation: u64,
         tree: worktree::TreeRoot,
@@ -260,6 +266,11 @@ pub enum WorkerEvent {
     },
     OpenFileFinished(Result<(), String>),
     RepoFsChanged(PathBuf),
+    FilesListed {
+        seq: u64,
+        files: Vec<FoundFile>,
+        errors: Vec<(PathBuf, String)>,
+    },
     DirListed {
         generation: u64,
         tree: worktree::TreeRoot,
@@ -521,6 +532,14 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
             path,
             target,
         } => WorkerEvent::OpenFileFinished(open_repo_file(&repo_root, &path, target)),
+        WorkerRequest::ListFiles {
+            seq,
+            repos,
+            workspace,
+        } => {
+            let (files, errors) = list_all_files(repos, workspace);
+            WorkerEvent::FilesListed { seq, files, errors }
+        }
         WorkerRequest::OpenPath(path) => WorkerEvent::OpenFileFinished(open_clicked_path(&path)),
         WorkerRequest::ListDir {
             generation,
@@ -557,25 +576,61 @@ fn color_both_sides(
 }
 
 fn fetch_all(repo_roots: Vec<PathBuf>) -> Vec<(PathBuf, Result<String, String>)> {
-    let queue = Mutex::new(repo_roots.into_iter());
+    in_parallel(repo_roots, |repo| {
+        let result = actions::fetch(&repo);
+        (repo, result)
+    })
+}
+
+fn list_all_files(
+    repos: Vec<PathBuf>,
+    workspace: PathBuf,
+) -> (Vec<FoundFile>, Vec<(PathBuf, String)>) {
+    let found_in = |root: &Path, paths: Vec<String>| {
+        let root = root.to_path_buf();
+        paths.into_iter().map(move |path| FoundFile {
+            root: root.clone(),
+            path,
+        })
+    };
+    let loose = files::list_loose_files(&workspace, MAX_DISCOVERY_DEPTH);
+    let mut found: Vec<FoundFile> = found_in(&workspace, loose).collect();
+    let mut errors = Vec::new();
+    for (repo, listed) in in_parallel(repos, |repo| {
+        let listed = files::list_files(&repo);
+        (repo, listed)
+    }) {
+        match listed {
+            Ok(paths) => found.extend(found_in(&repo, paths)),
+            Err(err) => errors.push((repo, err)),
+        }
+    }
+    (found, errors)
+}
+
+/// Runs `work` on every repository, a few at a time, and keeps their order.
+fn in_parallel<R: Send>(repos: Vec<PathBuf>, work: impl Fn(PathBuf) -> R + Sync) -> Vec<R> {
+    let queue = Mutex::new(repos.into_iter().enumerate());
     let results = Mutex::new(Vec::new());
     thread::scope(|scope| {
-        for _ in 0..PARALLEL_FETCHES {
+        for _ in 0..PARALLEL_REPOS {
             scope.spawn(|| {
                 loop {
-                    let Some(repo) = queue.lock().expect("fetch queue poisoned").next() else {
+                    let Some((i, repo)) = queue.lock().expect("repo queue poisoned").next() else {
                         break;
                     };
-                    let result = actions::fetch(&repo);
+                    let result = work(repo);
                     results
                         .lock()
-                        .expect("fetch results poisoned")
-                        .push((repo, result));
+                        .expect("repo results poisoned")
+                        .push((i, result));
                 }
             });
         }
     });
-    results.into_inner().expect("fetch results poisoned")
+    let mut results = results.into_inner().expect("repo results poisoned");
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn open_repo_file(repo_root: &Path, rel_path: &str, target: OpenTarget) -> Result<(), String> {

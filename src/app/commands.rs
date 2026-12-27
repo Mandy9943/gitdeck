@@ -223,6 +223,7 @@ impl GitDeckApp {
                         source,
                         force_large,
                         start_in_edit,
+                        None,
                     );
                 }
                 UiCommand::RunAction { repo_root, action } => {
@@ -405,6 +406,15 @@ impl GitDeckApp {
                         target,
                     });
                 }
+                UiCommand::OpenFound {
+                    file,
+                    line,
+                    other_side,
+                } => {
+                    let side = self.side_for_file(other_side);
+                    self.open_found(file, line, Some(side));
+                }
+                UiCommand::GoToLine(line) => self.go_to_line(line),
                 UiCommand::OpenPath { path, line } => self.open_clicked_path(path, line),
                 UiCommand::ToggleFileTree(repo_root) => {
                     let tree = TreeRoot::Repo(repo_root);

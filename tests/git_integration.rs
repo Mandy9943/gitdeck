@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitdeck::git::hunk::{HunkAction, HunkRef, apply_hunk};
 use gitdeck::git::{
-    ChangeKind, ConflictSide, DiffSource, RepoOperation, actions, diff, discovery, log, status,
-    worktree,
+    ChangeKind, ConflictSide, DiffSource, RepoOperation, actions, diff, discovery, files, log,
+    status, worktree,
 };
 
 struct TempWorkspace {
@@ -460,4 +460,32 @@ fn stash_and_amend_keep_the_work() {
     assert_eq!(commits[0].subject, "edit");
     let files = log::get_commit_files(&repo, &commits[0].hash).unwrap();
     assert_eq!(files.len(), 2);
+}
+
+#[test]
+fn listing_files_follows_git() {
+    let ws = TempWorkspace::new("listing");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    let write = |path: &str| {
+        let full = ws.path.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, "x\n").unwrap();
+    };
+    write("app/src/kept.ts");
+    write("app/gone.ts");
+    fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    run_git(&repo, &["add", "."]);
+    fs::remove_file(repo.join("gone.ts")).unwrap();
+    write("app/con espacio ñ.txt");
+    write("app/debug.log");
+    init_repo(&repo.join("inner"));
+    write("app/inner/other.ts");
+    write("notas/a.md");
+    write("node_modules/x.js");
+
+    let mut listed = files::list_files(&repo).unwrap();
+    listed.sort();
+    assert_eq!(listed, [".gitignore", "con espacio ñ.txt", "src/kept.ts"]);
+    assert_eq!(files::list_loose_files(&ws.path, 4), ["notas/a.md"]);
 }

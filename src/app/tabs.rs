@@ -69,6 +69,7 @@ impl GitDeckApp {
         self.panes.show(&mut self.tabs, id);
     }
 
+    /// `side` is for a new tab; one already open stays where it is.
     pub(super) fn open_or_focus_tab(
         &mut self,
         repo_root: PathBuf,
@@ -76,6 +77,7 @@ impl GitDeckApp {
         source: DiffSource,
         force_large: bool,
         start_in_edit: bool,
+        side: Option<Side>,
     ) {
         let existing = self
             .tabs
@@ -117,6 +119,7 @@ impl GitDeckApp {
         self.next_tab_id += 1;
         let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, start_in_edit);
         tab.force_large = force_large;
+        tab.side = side.unwrap_or(tab.side);
         self.tabs.push(tab);
         self.show_tab(tab_id);
     }

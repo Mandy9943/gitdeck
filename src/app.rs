@@ -1,6 +1,7 @@
 mod agents;
 mod commands;
 mod dictation;
+mod navigation;
 pub mod notices;
 pub mod panes;
 mod shortcuts;
@@ -17,7 +18,7 @@ use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke};
 
 use gitdeck::herdr::model::{AgentState, ChildTabs, Terminal, agents_by_repo};
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use gitdeck::dictation::model::{
@@ -33,6 +34,7 @@ use crate::dictation_ui::{
     should_stop,
 };
 use crate::docker_service::{DockerEvent, DockerHandle};
+use crate::git::files::FoundFile;
 use crate::git::worktree::{self, TreeRoot};
 use crate::git::{ChangeKind, DiffSource, RepoEntry, RepoId, diff, resolve_repo_path};
 use crate::herdr_service::{ConnState, HerdrEvent, HerdrHandle, HerdrRequest};
@@ -46,6 +48,7 @@ use crate::ui::diff_view;
 use crate::ui::graph;
 use crate::ui::image_view::ImageTabState;
 use crate::ui::modals;
+use crate::ui::palette::PaletteState;
 use crate::ui::panes as panes_view;
 use crate::ui::sidebar;
 use crate::ui::term_text::paths_text;
@@ -80,6 +83,9 @@ pub struct GitDeckApp {
     panes: Panes,
     modal: Option<ModalState>,
     toast: Option<Toast>,
+    /// What Ctrl+P finds, as last listed.
+    found_files: Option<Arc<Vec<FoundFile>>>,
+    file_list_seq: u64,
     worker: WorkerHandle,
     watcher: RepoWatcher,
     workspace_watcher: WorkspaceWatcher,
@@ -144,6 +150,8 @@ impl GitDeckApp {
             panes: Panes::default(),
             modal: None,
             toast: None,
+            found_files: None,
+            file_list_seq: 0,
             worker,
             watcher: RepoWatcher::empty(),
             workspace_watcher: WorkspaceWatcher::empty(),
@@ -212,6 +220,8 @@ impl GitDeckApp {
         self.active_repo_root = None;
         self.tabs.clear();
         self.panes = Panes::default();
+        self.found_files = None;
+        self.file_list_seq += 1;
         self.discovering = true;
         self.watcher = RepoWatcher::empty();
         self.workspace_watcher = WorkspaceWatcher::empty();
@@ -433,64 +443,6 @@ impl GitDeckApp {
         }
     }
 
-    /// Opens a file picked in the workspace tree: through its repository when it lives
-    /// in one (so diff, stage and discard work), as a plain file otherwise.
-    fn open_workspace_file(&mut self, path: String, start_in_edit: bool) {
-        let Some(workspace) = self.workspace.clone() else {
-            return;
-        };
-        let owner = worktree::owning_repo(
-            &workspace,
-            &path,
-            self.repos.iter().map(|r| r.entry.root.as_path()),
-        )
-        .map(|(root, rel)| (root.to_path_buf(), rel));
-        let (root, name, source) = match owner {
-            Some((repo_root, rel)) => {
-                let name = self
-                    .repos
-                    .iter()
-                    .find(|r| r.entry.root == repo_root)
-                    .map(|r| r.entry.name.clone())
-                    .unwrap_or_default();
-                (repo_root, name, DiffSource::WorkingFile { path: rel })
-            }
-            None => {
-                let name = workspace
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("workspace")
-                    .to_owned();
-                (workspace, name, DiffSource::LooseFile { path })
-            }
-        };
-        self.open_or_focus_tab(root, name, source, false, start_in_edit);
-    }
-
-    /// Text and images of the workspace open here; folders and the rest, with the
-    /// default application.
-    fn open_clicked_path(&mut self, path: PathBuf, line: Option<usize>) {
-        let shown_here = path.is_file()
-            && (gitdeck::media::is_image_path(&path.to_string_lossy())
-                || !diff::is_binary_file(&path));
-        let inside = self
-            .workspace
-            .as_deref()
-            .filter(|_| shown_here)
-            .and_then(|ws| worktree::workspace_relative(ws, &path));
-        let Some(inside) = inside else {
-            self.worker.send(WorkerRequest::OpenPath(path));
-            return;
-        };
-        let start_in_edit = line.is_some() || !gitdeck::media::is_markdown_path(&inside);
-        self.open_workspace_file(inside, start_in_edit);
-        let shown = self.panes.focused_tab();
-        if let (Some(line), Some(tab)) = (line, self.tabs.iter_mut().find(|t| Some(t.id) == shown))
-        {
-            tab.go_to_line(line);
-        }
-    }
-
     fn create_file(&mut self, tree: TreeRoot, path: String) {
         if self.tree_state_mut(&tree).is_none() {
             return;
@@ -513,6 +465,7 @@ impl GitDeckApp {
                             DiffSource::WorkingFile { path },
                             false,
                             true,
+                            None,
                         );
                     }
                     TreeRoot::Workspace(workspace) => {
@@ -821,7 +774,11 @@ impl eframe::App for GitDeckApp {
             &mut commands,
         );
 
+        let palette_open = matches!(self.modal, Some(ModalState::Palette(_)));
         modals::show_modals(&ctx, &mut self.modal, &mut commands);
+        if palette_open && self.modal.is_none() {
+            self.return_keyboard();
+        }
 
         if (self.config.sidebar_width - prev_sidebar_w).abs() > 1.0
             || (self.config.history_height - prev_history_h).abs() > 1.0
