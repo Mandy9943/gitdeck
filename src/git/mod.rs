@@ -2,6 +2,7 @@ pub mod actions;
 pub mod diff;
 pub mod discovery;
 pub mod files;
+pub mod grep;
 pub mod hunk;
 pub mod log;
 pub mod runner;

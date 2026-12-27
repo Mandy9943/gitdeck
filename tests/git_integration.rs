@@ -5,8 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitdeck::git::hunk::{HunkAction, HunkRef, apply_hunk};
 use gitdeck::git::{
-    ChangeKind, ConflictSide, DiffSource, RepoOperation, actions, diff, discovery, files, log,
-    status, worktree,
+    ChangeKind, ConflictSide, DiffSource, RepoOperation, actions, diff, discovery, files,
+    grep::{self, SearchQuery},
+    log, status, worktree,
 };
 
 struct TempWorkspace {
@@ -488,4 +489,102 @@ fn listing_files_follows_git() {
     listed.sort();
     assert_eq!(listed, [".gitignore", "con espacio ñ.txt", "src/kept.ts"]);
     assert_eq!(files::list_loose_files(&ws.path, 4), ["notas/a.md"]);
+}
+
+fn searching(text: &str) -> SearchQuery {
+    SearchQuery {
+        text: text.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// `path:line` of each result, in order.
+fn places(repo: &Path, query: &SearchQuery) -> Vec<String> {
+    let mut places: Vec<String> = grep::search_repo(repo, query)
+        .unwrap()
+        .iter()
+        .map(|hit| format!("{}:{}", hit.path, hit.line))
+        .collect();
+    places.sort();
+    places
+}
+
+#[test]
+fn searching_reads_what_is_on_disk() {
+    let ws = TempWorkspace::new("search");
+    let repo = ws.path.join("app");
+    init_repo(&repo);
+    fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(repo.join("added.ts"), "x\nneedle\n").unwrap();
+    fs::write(repo.join("changed.ts"), "old\n").unwrap();
+    run_git(&repo, &["add", "."]);
+    fs::write(repo.join("changed.ts"), "a\nb\nneedle\n").unwrap();
+    fs::write(repo.join("con espacio ñ.txt"), "needle\n").unwrap();
+    fs::write(repo.join("debug.log"), "needle\n").unwrap();
+    fs::write(repo.join("data.bin"), b"\0needle\n").unwrap();
+    init_repo(&repo.join("inner"));
+    fs::write(repo.join("inner/other.ts"), "needle\n").unwrap();
+
+    let expected = ["added.ts:2", "changed.ts:3", "con espacio ñ.txt:1"];
+    assert_eq!(places(&repo, &searching("needle")), expected);
+    assert_eq!(grep::search_repo(&repo, &searching("absent")), Ok(vec![]));
+
+    // Loose files: the ones asked for, whatever their name.
+    fs::write(ws.path.join("[a].md"), "x\nneedle\n").unwrap();
+    fs::write(ws.path.join("a.md"), "needle\n").unwrap();
+    let loose = ["[a].md".to_owned()];
+    let hits = grep::search_files(&ws.path, &loose, &searching("needle")).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].path.as_str(), hits[0].line), ("[a].md", 2));
+}
+
+#[test]
+fn the_search_options_are_respected() {
+    let ws = TempWorkspace::new("search_options");
+    init_repo(&ws.path);
+    let lines = "useCart()\ncart\naxb a.b\n--flag\n";
+    fs::write(ws.path.join("a.ts"), lines).unwrap();
+    // Settings of a person's own git that change what it prints.
+    run_git(&ws.path, &["config", "grep.column", "true"]);
+    run_git(&ws.path, &["config", "grep.patternType", "perl"]);
+    run_git(&ws.path, &["config", "color.grep.filename", "blue"]);
+
+    let found = |query: SearchQuery| places(&ws.path, &query);
+    assert_eq!(found(searching("CART")), ["a.ts:1", "a.ts:2"]);
+    let match_case = SearchQuery {
+        match_case: true,
+        ..searching("cart")
+    };
+    assert_eq!(found(match_case), ["a.ts:2"]);
+    let whole_word = SearchQuery {
+        whole_word: true,
+        ..searching("cart")
+    };
+    assert_eq!(found(whole_word), ["a.ts:2"]);
+    assert_eq!(found(searching("--flag")), ["a.ts:4"]);
+    assert_eq!(found(searching("(")), ["a.ts:1"]);
+
+    let text = |query| grep::search_repo(&ws.path, &query).unwrap()[0].clone();
+    assert_eq!(text(searching("a.b")).matches[0], 4..7);
+    let regex = |text| SearchQuery {
+        regex: true,
+        ..searching(text)
+    };
+    assert_eq!(text(regex("a.b")).matches, [0..3, 4..7]);
+    let error = grep::search_repo(&ws.path, &regex("(")).unwrap_err();
+    assert!(error.contains("Unmatched"), "{error}");
+}
+
+#[test]
+fn each_match_is_located_in_its_line() {
+    let ws = TempWorkspace::new("search_places");
+    init_repo(&ws.path);
+    let long = format!("{}uno{}", "ñ".repeat(5000), "z".repeat(5000));
+    fs::write(ws.path.join("a.txt"), format!("  ñ uno UNO\r\n{long}\n")).unwrap();
+    let hits = grep::search_repo(&ws.path, &searching("uno")).unwrap();
+    assert_eq!(hits[0].text, "ñ uno UNO");
+    assert_eq!(hits[0].matches, [3..6, 7..10]);
+    assert_eq!(hits[1].text.chars().count(), 250);
+    let place = hits[1].matches[0].clone();
+    assert_eq!(&hits[1].text[place], "uno");
 }

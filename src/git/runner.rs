@@ -26,6 +26,20 @@ pub fn run_git_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Like `run_git_read`, for `git grep`: it exits with 1 when nothing matches.
+pub fn run_git_search(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = git_command(root);
+    cmd.args(args);
+    let output = run(cmd, root, &["grep"], None, READ_TIMEOUT)?;
+    let nothing_found = output.status.code() == Some(1) && output.stderr.is_empty();
+    if output.status.success() || nothing_found {
+        Ok(output.stdout)
+    } else {
+        let message = to_string_lossy_trimmed(&output.stderr);
+        Err(message_or_status(message, &["grep"], &output))
+    }
+}
+
 /// Executes a mutating git command and captures combined stdout + stderr
 /// so hook failures (e.g. Husky/commitlint) and remote messages are preserved.
 pub fn run_git_write(repo: &Path, args: &[&str]) -> Result<String, String> {
