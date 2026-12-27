@@ -5,7 +5,7 @@ use super::*;
 impl GitDeckApp {
     /// Opens the box of Ctrl+P. The list is asked for again each time; until it arrives
     /// the last one is used.
-    pub(super) fn open_palette(&mut self, query: &str) {
+    pub(super) fn open_palette(&mut self, ctx: &egui::Context, query: &str) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -25,6 +25,7 @@ impl GitDeckApp {
                 path: t.source.working_path()?.to_owned(),
             })
         });
+        self.keyboard_before = ctx.memory(|m| m.focused());
         self.modal = Some(ModalState::Palette(PaletteState::new(
             query,
             self.found_files.clone(),
@@ -226,6 +227,15 @@ impl GitDeckApp {
     }
 }
 
+/// The keyboard goes back to `widget`. A dialog keeps it until the frame after it closes.
+pub(super) fn give_back(ctx: &egui::Context, widget: &mut Option<egui::Id>) {
+    if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        ctx.request_repaint();
+    } else if let Some(id) = widget.take() {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
 fn new_search_tab(id: u64, workspace: PathBuf) -> OpenTab {
     // Like an agent's: a source that is never loaded nor taken for a file on disk.
     let source = DiffSource::CommitFile {
@@ -245,4 +255,45 @@ fn new_search_tab(id: u64, workspace: PathBuf) -> OpenTab {
 fn opens_here(path: &Path) -> bool {
     path.is_file()
         && (gitdeck::media::is_image_path(&path.to_string_lossy()) || !diff::is_binary_file(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_that_is_cancelled_gives_the_keyboard_back() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("commit message");
+        let mut text = String::new();
+        let mut before = None;
+        let mut frame = |events: Vec<egui::Event>, dialog: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if !dialog {
+                    give_back(ui.ctx(), &mut before);
+                }
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                if dialog {
+                    egui::Modal::new(egui::Id::unique("box")).show(ui.ctx(), |ui| {
+                        ui.text_edit_singleline(&mut String::new()).request_focus();
+                    });
+                    before = Some(field);
+                }
+            });
+            output.textures_delta.clear();
+            text.clone()
+        };
+        frame(Vec::new(), false);
+        frame(Vec::new(), true);
+        frame(Vec::new(), true);
+        frame(Vec::new(), false);
+        frame(Vec::new(), false);
+        assert_eq!(frame(vec![egui::Event::Text("a".into())], false), "a");
+        frame(vec![egui::Event::Text("b".into())], false);
+        assert_eq!(before, None, "only once");
+    }
 }

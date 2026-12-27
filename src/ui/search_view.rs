@@ -10,7 +10,7 @@ use egui::{
 };
 
 use crate::git::files::FoundFile;
-use crate::git::grep::{MAX_HITS, SearchHit, SearchQuery};
+use crate::git::grep::{MAX_HITS, MAX_HITS_PER_FILE, SearchHit, SearchQuery};
 use crate::theme;
 use crate::ui::{UiCommand, icons};
 
@@ -90,15 +90,17 @@ impl SearchTabState {
             hits.truncate(room);
             self.truncated = true;
         }
-        self.total += hits.len();
         // Git answers file by file.
         for of_file in hits.chunk_by(|a, b| a.path == b.path) {
+            let shown = of_file.len().min(MAX_HITS_PER_FILE);
+            self.truncated |= shown < of_file.len();
+            self.total += shown;
             self.files.push(FileHits {
                 file: FoundFile {
                     root: root.clone(),
                     path: of_file[0].path.clone(),
                 },
-                hits: of_file.to_vec(),
+                hits: of_file[..shown].to_vec(),
             });
         }
         self.files
@@ -453,6 +455,12 @@ mod tests {
         lines.map(hit).collect()
     }
 
+    /// A hundred hits in each.
+    fn many_files(count: usize) -> Vec<SearchHit> {
+        let of_file = |i| hits(&format!("{i}.ts"), 0..100);
+        (0..count).flat_map(of_file).collect()
+    }
+
     /// `repo/path:line` of every hit in the list.
     fn listed(state: &SearchTabState) -> Vec<String> {
         let rows = state.rows.iter();
@@ -482,14 +490,18 @@ mod tests {
         state.start(2);
         state.add(1, "/w/c".into(), Ok(hits("old.ts", 1..9)));
         assert_eq!(listed(&state), expected, "they stay until the new ones");
-        state.add(2, "/w/c".into(), Ok(hits("new.ts", 0..1500)));
+        state.add(2, "/w/c".into(), Ok(many_files(15)));
         state.finish(1);
         assert!(state.running);
-        state.add(2, "/w/d".into(), Ok(hits("new.ts", 0..1000)));
+        state.add(2, "/w/d".into(), Ok(many_files(10)));
         state.finish(2);
         assert_eq!((state.total, state.truncated), (MAX_HITS, true));
         assert_eq!(listed(&state).len(), MAX_HITS);
         assert!(state.errors.is_empty() && !state.running);
+
+        state.start(4);
+        state.add(4, "/w/c".into(), Ok(hits("many.ts", 0..201)));
+        assert_eq!((state.total, state.truncated), (200, true));
 
         state.start(3);
         state.finish(3);

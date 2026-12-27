@@ -546,6 +546,7 @@ fn the_search_options_are_respected() {
     fs::write(ws.path.join("a.ts"), lines).unwrap();
     // Settings of a person's own git that change what it prints.
     run_git(&ws.path, &["config", "grep.column", "true"]);
+    run_git(&ws.path, &["config", "submodule.recurse", "true"]);
     run_git(&ws.path, &["config", "grep.patternType", "perl"]);
     run_git(&ws.path, &["config", "color.grep.filename", "blue"]);
 

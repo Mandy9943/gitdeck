@@ -228,7 +228,7 @@ pub fn show_editor_view(
     commands: &mut Vec<UiCommand>,
 ) {
     let file_path = tab.source.file_path().to_owned();
-    let needle = search_highlight::search_needle(tab.search_open, &tab.search_query);
+    let needle = tab.visible_needle();
     let fresh_jump = tab.scroll_to_row.take();
     let jump = fresh_jump.or(tab.search_jump_retry.take());
     let retry = &mut tab.search_jump_retry;
@@ -244,7 +244,9 @@ pub fn show_editor_view(
         return;
     };
 
-    let goto = tab.goto_line.take();
+    // The line is one of the text being loaded, not of the one on screen.
+    let reloading = !editor.dirty && (tab.stale || tab.load_id.is_some());
+    let goto = tab.goto_line.take_if(|_| !reloading);
     let edited = take_editor_keys(ui.ctx(), editor_id(tab.id), editor, &file_path);
 
     if let Some(left) = editor.marks_due() {
@@ -439,7 +441,7 @@ mod tests {
     fn editing(text: &str, line: usize) -> (Context, OpenTab) {
         let ctx = Context::default();
         let mut tab = file_tab();
-        tab.loading = false;
+        (tab.loading, tab.stale) = (false, false);
         tab.editor = Some(EditorBuffer::from_text(text.to_owned()));
         tab.go_to_line(line);
         draw(&ctx, &mut tab);
@@ -471,7 +473,7 @@ mod tests {
     fn changes_are_marked_and_reached_from_the_keyboard() {
         let ctx = Context::default();
         let mut tab = file_tab();
-        tab.loading = false;
+        (tab.loading, tab.stale) = (false, false);
         tab.editor = Some(EditorBuffer::load(EditorSeed {
             text: "a\nb\nc\nd".to_owned(),
             base: Some("a\nc\nd".to_owned()),
@@ -537,7 +539,7 @@ mod tests {
         draw(&ctx, &mut tab);
         assert_eq!(tab.goto_line, Some(3), "nothing to show yet");
 
-        tab.loading = false;
+        (tab.loading, tab.stale) = (false, false);
         tab.editor = Some(EditorBuffer::from_text("one\ntwo\nthree\n".to_owned()));
         draw(&ctx, &mut tab);
         assert_eq!(tab.goto_line, None);
@@ -546,6 +548,24 @@ mod tests {
         assert!(cursor.is_empty());
         assert_eq!(usize::from(cursor.primary.index), 8);
         assert!(ctx.memory(|m| m.has_focus(editor_id(1))));
+    }
+
+    #[test]
+    fn a_line_waits_for_the_text_being_reloaded() {
+        let ctx = Context::default();
+        let mut tab = file_tab();
+        (tab.loading, tab.stale) = (false, false);
+        tab.editor = Some(EditorBuffer::from_text("one\ntwo".to_owned()));
+        for (stale, load_id) in [(true, None), (false, Some(1))] {
+            (tab.stale, tab.load_id) = (stale, load_id);
+            tab.go_to_line(2);
+            draw(&ctx, &mut tab);
+            assert_eq!(tab.goto_line, Some(2));
+        }
+        tab.editor.as_mut().unwrap().dirty = true;
+        tab.reload();
+        draw(&ctx, &mut tab);
+        assert_eq!(tab.goto_line, None, "unsaved edits are not reloaded");
     }
 
     #[test]

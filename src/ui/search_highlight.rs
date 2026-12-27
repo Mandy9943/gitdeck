@@ -4,12 +4,53 @@ use egui::{CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui};
 
 use crate::theme;
 
-/// Screen rects of each case-insensitive match of `needle_lower` in a galley painted at `pos`.
+/// What the find bar looks for, spaces included.
+#[derive(Default)]
+pub struct Needle {
+    text: String,
+    match_case: bool,
+}
+
+impl Needle {
+    pub fn new(typed: &str, match_case: bool) -> Self {
+        let mut text = typed.to_owned();
+        if !match_case {
+            text.make_ascii_lowercase();
+        }
+        Self { text, match_case }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// In bytes, the same as each of its matches.
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// Byte offsets of each match in `text`. For a Markdown preview this counts the
+    /// source, so link targets and syntax can make the count exceed what is painted.
+    pub fn find_in(&self, text: &str) -> Vec<usize> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let matches = |text: &str| text.match_indices(&self.text).map(|(at, _)| at).collect();
+        if self.match_case {
+            matches(text)
+        } else {
+            matches(&text.to_ascii_lowercase())
+        }
+    }
+}
+
+/// Screen rects of each match of `needle` in a galley painted at `pos`.
 /// Only rows inside `visible` are searched, so a whole-file galley stays cheap; a match
 /// split across a wrapped row is not found.
-pub fn galley_matches(galley: &Galley, pos: Pos2, needle_lower: &str, visible: Rect) -> Vec<Rect> {
+pub fn galley_matches(galley: &Galley, pos: Pos2, needle: &Needle, visible: Rect) -> Vec<Rect> {
     let mut rects = Vec::new();
-    let needle: Vec<char> = needle_lower.chars().collect();
+    let match_case = needle.match_case;
+    let needle: Vec<char> = needle.text.chars().collect();
     if needle.is_empty() {
         return rects;
     }
@@ -21,7 +62,13 @@ pub fn galley_matches(galley: &Galley, pos: Pos2, needle_lower: &str, visible: R
         let chars: Vec<char> = placed
             .glyphs
             .iter()
-            .map(|g| g.chr.to_ascii_lowercase())
+            .map(|g| {
+                if match_case {
+                    g.chr
+                } else {
+                    g.chr.to_ascii_lowercase()
+                }
+            })
             .collect();
         let mut start = 0;
         while start + needle.len() <= chars.len() {
@@ -78,10 +125,10 @@ pub fn begin(ui: &Ui) -> ShapeIdx {
 pub fn highlight_painted_text(
     ui: &Ui,
     slot: ShapeIdx,
-    needle_lower: &str,
+    needle: &Needle,
     target_y: Option<f32>,
 ) -> Option<Rect> {
-    if needle_lower.is_empty() {
+    if needle.is_empty() {
         return None;
     }
     let visible = ui.clip_rect();
@@ -93,7 +140,7 @@ pub fn highlight_painted_text(
         };
         for clipped in list.all_entries().skip(slot.0 + 1) {
             let clip = clipped.clip_rect.intersect(visible);
-            collect_shape_hits(&clipped.shape, needle_lower, clip, &mut hits);
+            collect_shape_hits(&clipped.shape, needle, clip, &mut hits);
         }
     });
 
@@ -116,31 +163,19 @@ pub fn highlight_painted_text(
     current
 }
 
-fn collect_shape_hits(shape: &Shape, needle_lower: &str, clip: Rect, hits: &mut Vec<Rect>) {
+fn collect_shape_hits(shape: &Shape, needle: &Needle, clip: Rect, hits: &mut Vec<Rect>) {
     match shape {
         Shape::Text(text) => {
-            let rects = galley_matches(&text.galley, text.pos, needle_lower, clip);
+            let rects = galley_matches(&text.galley, text.pos, needle, clip);
             hits.extend(rects.into_iter().filter(|r| clip.intersects(*r)));
         }
         Shape::Vec(shapes) => {
             for inner in shapes {
-                collect_shape_hits(inner, needle_lower, clip, hits);
+                collect_shape_hits(inner, needle, clip, hits);
             }
         }
         _ => {}
     }
-}
-
-/// Byte offsets of each case-insensitive match in `text`. For a Markdown preview this
-/// counts the source, so link targets and syntax can make the count exceed what is painted.
-pub fn text_matches(text: &str, needle_lower: &str) -> Vec<usize> {
-    if needle_lower.is_empty() {
-        return Vec::new();
-    }
-    text.to_ascii_lowercase()
-        .match_indices(needle_lower)
-        .map(|(offset, _)| offset)
-        .collect()
 }
 
 /// Where a byte offset sits in `text`, as a 0..1 fraction of its lines.
@@ -160,13 +195,13 @@ pub fn line_fraction(text: &str, offset: usize) -> f32 {
 pub fn follow_current(
     ui: &Ui,
     slot: ShapeIdx,
-    needle_lower: &str,
+    needle: &Needle,
     origin_y: f32,
     target_y: &mut Option<f32>,
     jumped: bool,
 ) -> bool {
     let target = target_y.map(|y| y + origin_y);
-    let current = highlight_painted_text(ui, slot, needle_lower, target);
+    let current = highlight_painted_text(ui, slot, needle, target);
     match current {
         Some(hit) if jumped => {
             *target_y = Some(hit.center().y - origin_y);
@@ -178,15 +213,6 @@ pub fn follow_current(
     }
 }
 
-/// The lowercase search term, or empty when the find bar is closed.
-pub fn search_needle(search_open: bool, query: &str) -> String {
-    if search_open {
-        query.trim().to_ascii_lowercase()
-    } else {
-        String::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,7 +221,7 @@ mod tests {
     #[test]
     fn text_matches_are_case_insensitive_byte_offsets() {
         let text = "ñ Graph and graph";
-        let offsets = text_matches(text, "graph");
+        let offsets = Needle::new("graph", false).find_in(text);
         assert_eq!(offsets, vec![3, 13]);
         assert_eq!(&text[offsets[0]..offsets[0] + 5], "Graph");
     }
@@ -213,7 +239,12 @@ mod tests {
                 )
             });
             let origin = pos2(100.0, 50.0);
-            rects = galley_matches(&galley, origin, "find", Rect::EVERYTHING);
+            rects = galley_matches(
+                &galley,
+                origin,
+                &Needle::new("find", false),
+                Rect::EVERYTHING,
+            );
             let glyphs = &galley.rows[1].glyphs;
             let expected_left = origin.x + galley.rows[1].pos.x + glyphs[2].pos.x;
             let last = &glyphs[5];

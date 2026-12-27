@@ -90,6 +90,8 @@ pub struct GitDeckApp {
     found_files: Option<Arc<Vec<FoundFile>>>,
     file_list_seq: u64,
     search_seq: u64,
+    /// What had the keyboard when the box of Ctrl+P opened.
+    keyboard_before: Option<egui::Id>,
     worker: WorkerHandle,
     watcher: RepoWatcher,
     workspace_watcher: WorkspaceWatcher,
@@ -157,6 +159,7 @@ impl GitDeckApp {
             found_files: None,
             file_list_seq: 0,
             search_seq: 0,
+            keyboard_before: None,
             worker,
             watcher: RepoWatcher::empty(),
             workspace_watcher: WorkspaceWatcher::empty(),
@@ -719,6 +722,9 @@ impl eframe::App for GitDeckApp {
         }
 
         let mut commands = Vec::new();
+        if self.modal.is_none() && self.keyboard_before.is_some() {
+            navigation::give_back(&ctx, &mut self.keyboard_before);
+        }
         self.handle_shortcuts(&ctx, &mut commands);
 
         let prev_sidebar_w = self.config.sidebar_width;
@@ -782,9 +788,13 @@ impl eframe::App for GitDeckApp {
         );
 
         let palette_open = matches!(self.modal, Some(ModalState::Palette(_)));
+        let asked = commands.len();
         modals::show_modals(&ctx, &mut self.modal, &mut commands);
         if palette_open && self.modal.is_none() {
-            self.return_keyboard();
+            if commands.len() > asked {
+                self.keyboard_before = None;
+                self.return_keyboard();
+            }
             ctx.request_repaint();
         }
 

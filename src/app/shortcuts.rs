@@ -144,7 +144,7 @@ impl GitDeckApp {
                 }
             }
             GlobalShortcut::SearchWorkspace => self.open_search(ctx),
-            GlobalShortcut::OpenFile => self.open_palette(""),
+            GlobalShortcut::OpenFile => self.open_palette(ctx, ""),
             GlobalShortcut::Dictate => {
                 let live = |address: &String| {
                     self.agent_tab_index(address)
@@ -177,7 +177,7 @@ impl GitDeckApp {
         let keys = take_app_keys(ctx);
         // Terminals keep it: agents use it.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
-            self.open_palette(":");
+            self.open_palette(ctx, ":");
         }
         // Shift first: a plain F4 also matches with Shift held.
         if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F4)) {

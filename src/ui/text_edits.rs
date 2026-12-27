@@ -77,14 +77,17 @@ impl Indent {
     }
 }
 
-/// The extension in lowercase, or the name of a file that has none (`.env`, `Dockerfile`).
+/// The extension in lowercase, or the name of a file that has none. `.env.local` and
+/// `Dockerfile.dev` go by their name too, but `env.ts` does not.
 fn language(path: &str) -> String {
     let path = Path::new(path);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let hidden = name.starts_with('.');
     let name = name.trim_start_matches('.').to_ascii_lowercase();
     let (first, last) = (name.split('.').next(), name.rsplit('.').next());
     match first {
-        Some(first @ ("env" | "dockerfile" | "makefile")) => first.to_owned(),
+        Some("env") if hidden => "env".to_owned(),
+        Some(first @ ("dockerfile" | "makefile")) => first.to_owned(),
         _ => last.unwrap_or("").to_owned(),
     }
 }
@@ -334,7 +337,7 @@ pub fn toggle_comment(text: &str, selection: Range<usize>, path: &str) -> Option
         .filter(|(_, line)| !line.trim().is_empty())
         .collect();
     let commented = |line: &str| {
-        let content = line.trim();
+        let content = line[leading(line).len()..].trim_end();
         content.starts_with(open) && content[open.len()..].ends_with(close)
     };
     let column = lines.iter().map(|(_, line)| leading(line).len()).min()?;
@@ -499,6 +502,8 @@ mod tests {
         both_ways("a.py", "a|", "# a|");
         both_ways(".env.local", "A=1|", "# A=1|");
         both_ways("Dockerfile", "RUN a|", "# RUN a|");
+        both_ways("Dockerfile.dev", "RUN a|", "# RUN a|");
+        both_ways("src/env.ts", "a|", "// a|");
         both_ways("a.sql", "a|", "-- a|");
         both_ways("a.css", "  a|: b;", "  /* a|: b; */");
         both_ways("a.html", "<p>|</p>", "<!-- <p>|</p> -->");
@@ -510,6 +515,7 @@ mod tests {
         );
         assert_eq!(toggle("a.json", "a|"), None);
         assert_eq!(toggle("a.ts", "  |"), None);
+        both_ways("a.ts", "\u{3000}// a|", "// \u{3000}// a|");
     }
 
     #[test]

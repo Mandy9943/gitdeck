@@ -31,7 +31,8 @@ pub struct SearchHit {
 const MAX_LINE: usize = 250;
 /// How much of a cut line is shown before its first match.
 const BEFORE_MATCH: usize = 60;
-const MAX_HITS_PER_FILE: &str = "200";
+/// One more is asked for, to tell when a file has more.
+pub const MAX_HITS_PER_FILE: usize = 200;
 /// How many files fit in the arguments of one call.
 const FILES_PER_CALL: usize = 1000;
 
@@ -84,7 +85,8 @@ fn search(
     }
     // File names may have the characters of a pattern, like `[id].tsx`.
     args.extend(["--literal-pathspecs", "grep", "-nIz", "--color=always"]);
-    args.extend(["--no-column", "-m", MAX_HITS_PER_FILE]);
+    let per_file = (MAX_HITS_PER_FILE + 1).to_string();
+    args.extend(["--no-column", "--no-recurse-submodules", "-m", &per_file]);
     args.extend(scope);
     args.push(if query.regex { "-E" } else { "-F" });
     if !query.match_case {

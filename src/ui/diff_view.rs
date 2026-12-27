@@ -23,7 +23,7 @@ use crate::ui::editor_view;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
 use crate::ui::panes::effective_split;
-use crate::ui::search_highlight;
+use crate::ui::search_highlight::{self, Needle};
 use crate::ui::search_view;
 use crate::ui::text_edits::replace_matches;
 use crate::ui::{
@@ -226,11 +226,7 @@ fn show_tab_body(
         return;
     }
 
-    let search_query = if tab.search_open {
-        tab.search_query.as_str()
-    } else {
-        ""
-    };
+    let needle = tab.visible_needle();
     let current_match = tab
         .search_open
         .then(|| tab.search_matches.get(tab.search_idx).copied())
@@ -246,7 +242,7 @@ fn show_tab_body(
             &tab.left_highlighted,
             &tab.right_highlighted,
             &mut scroll_to_row,
-            search_query,
+            &needle,
             current_match,
             font_size,
             &mut h_scroll,
@@ -261,7 +257,7 @@ fn show_tab_body(
             &tab.left_highlighted,
             &tab.right_highlighted,
             &mut scroll_to_row,
-            search_query,
+            &needle,
             current_match,
             font_size,
             &mut h_scroll,
@@ -878,8 +874,8 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
         .parent()
         .map(|dir| format!("file://{}/", dir.display()))
         .unwrap_or_else(|| "file://".to_owned());
+    let needle = tab.visible_needle();
     let cache = &mut tab.preview_cache;
-    let needle = search_highlight::search_needle(tab.search_open, &tab.search_query);
     let target_y = &mut tab.search_target_y;
     let retry = &mut tab.search_jump_retry;
 
@@ -965,7 +961,7 @@ fn close_search(tab: &mut OpenTab) {
 
 /// Replaces the current match and goes to the next one, or replaces all of them.
 fn replace(ctx: &egui::Context, tab: &mut OpenTab, all: bool) {
-    let needle_len = search_highlight::search_needle(true, &tab.search_query).len();
+    let needle_len = tab.needle().len();
     let matches = std::mem::take(&mut tab.search_matches);
     let Some(editor) = tab.editor.as_mut().filter(|_| !matches.is_empty()) else {
         return;
@@ -1035,7 +1031,9 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab) {
                 if std::mem::take(&mut tab.search_focus) {
                     focus_and_select(&ctx, find, &tab.search_query);
                 }
-                if resp.changed() {
+                let case = RichText::new("Aa").small().monospace();
+                let case = ui.toggle_value(&mut tab.search_case, case);
+                if resp.changed() || case.on_hover_text("Match case").changed() {
                     recompute_search_matches(tab);
                     tab.go_to_match(0);
                 }
@@ -1118,20 +1116,20 @@ pub fn recompute_search_matches(tab: &mut OpenTab) {
     tab.search_key = tab.search_key();
     tab.search_matches.clear();
     tab.search_target_y = None;
-    let needle = search_highlight::search_needle(true, &tab.search_query);
+    let needle = tab.needle();
     if needle.is_empty() {
         return;
     }
     match tab.mode {
         TabMode::Edit => {
             if let Some(editor) = &tab.editor {
-                tab.search_matches = search_highlight::text_matches(&editor.text, &needle);
+                tab.search_matches = needle.find_in(&editor.text);
             }
             return;
         }
         TabMode::Preview => {
             if let Some(text) = tab.markdown_source() {
-                tab.search_matches = search_highlight::text_matches(text, &needle);
+                tab.search_matches = needle.find_in(text);
             }
             return;
         }
@@ -1142,14 +1140,8 @@ pub fn recompute_search_matches(tab: &mut OpenTab) {
     };
     if tab.split_diff {
         for (idx, row) in doc.rows.iter().enumerate() {
-            let hit_l = row
-                .left
-                .as_ref()
-                .is_some_and(|s| line_contains_ci(s, &needle));
-            let hit_r = row
-                .right
-                .as_ref()
-                .is_some_and(|s| line_contains_ci(s, &needle));
+            let hit_l = row.left.as_ref().is_some_and(|s| line_has(s, &needle));
+            let hit_r = row.right.as_ref().is_some_and(|s| line_has(s, &needle));
             if hit_l || hit_r {
                 tab.search_matches.push(idx);
             }
@@ -1157,16 +1149,16 @@ pub fn recompute_search_matches(tab: &mut OpenTab) {
     } else {
         for (idx, row) in doc.inline_rows.iter().enumerate() {
             let text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
-            if text.to_ascii_lowercase().contains(&needle) {
+            if !needle.find_in(&text).is_empty() {
                 tab.search_matches.push(idx);
             }
         }
     }
 }
 
-fn line_contains_ci(side: &DiffSideLine, needle_lower: &str) -> bool {
+fn line_has(side: &DiffSideLine, needle: &Needle) -> bool {
     let text: String = side.spans.iter().map(|s| s.text.as_str()).collect();
-    text.to_ascii_lowercase().contains(needle_lower)
+    !needle.find_in(&text).is_empty()
 }
 
 fn handle_horizontal_scroll(ui: &Ui, h_scroll: &mut f32) {
@@ -1274,7 +1266,7 @@ fn show_split_diff(
     left_hl: &[Vec<(Color32, String)>],
     right_hl: &[Vec<(Color32, String)>],
     scroll_to_row: &mut Option<usize>,
-    search_query: &str,
+    needle: &Needle,
     current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
@@ -1282,7 +1274,6 @@ fn show_split_diff(
     commands: &mut Vec<UiCommand>,
 ) {
     let row_height = (font_size + 5.0).ceil();
-    let needle = search_highlight::search_needle(true, search_query);
 
     handle_horizontal_scroll(ui, h_scroll);
 
@@ -1322,7 +1313,7 @@ fn show_split_diff(
                 gutter_w,
                 row.left.as_ref(),
                 left_hl,
-                &needle,
+                needle,
                 current_match == Some(idx),
                 font_size,
                 *h_scroll,
@@ -1342,7 +1333,7 @@ fn show_split_diff(
                 gutter_w,
                 row.right.as_ref(),
                 right_hl,
-                &needle,
+                needle,
                 current_match == Some(idx),
                 font_size,
                 *h_scroll,
@@ -1376,7 +1367,7 @@ fn paint_split_side(
     gutter_w: f32,
     side: Option<&DiffSideLine>,
     hl_lines: &[Vec<(Color32, String)>],
-    needle_lower: &str,
+    needle: &Needle,
     is_current_row: bool,
     font_size: f32,
     h_scroll: f32,
@@ -1402,7 +1393,7 @@ fn paint_split_side(
         ),
     };
 
-    let is_search_hit = !needle_lower.is_empty() && line_contains_ci(line, needle_lower);
+    let is_search_hit = line_has(line, needle);
     let bg = if is_search_hit {
         theme::DIFF_SEARCH_MATCH
     } else {
@@ -1454,7 +1445,7 @@ fn paint_split_side(
         code_rect.left() - h_scroll,
         code_rect.center().y - galley.size().y * 0.5,
     );
-    let hits = search_highlight::galley_matches(&galley, text_pos, needle_lower, code_rect);
+    let hits = search_highlight::galley_matches(&galley, text_pos, needle, code_rect);
     search_highlight::paint_hits(&code_painter, &hits, is_current_row);
     code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
 }
@@ -1467,7 +1458,7 @@ fn show_inline_diff(
     left_hl: &[Vec<(Color32, String)>],
     right_hl: &[Vec<(Color32, String)>],
     scroll_to_row: &mut Option<usize>,
-    search_query: &str,
+    needle: &Needle,
     current_match: Option<usize>,
     font_size: f32,
     h_scroll: &mut f32,
@@ -1475,7 +1466,6 @@ fn show_inline_diff(
     commands: &mut Vec<UiCommand>,
 ) {
     let row_height = (font_size + 5.0).ceil();
-    let needle = search_highlight::search_needle(true, search_query);
 
     handle_horizontal_scroll(ui, h_scroll);
 
@@ -1528,7 +1518,7 @@ fn show_inline_diff(
 
             let is_search_hit = !needle.is_empty() && {
                 let text: String = row.spans.iter().map(|s| s.text.as_str()).collect();
-                text.to_ascii_lowercase().contains(&needle)
+                !needle.find_in(&text).is_empty()
             };
 
             painter.rect_filled(
@@ -1587,7 +1577,7 @@ fn show_inline_diff(
                 code_rect.left() - *h_scroll,
                 code_rect.center().y - galley.size().y * 0.5,
             );
-            let hits = search_highlight::galley_matches(&galley, text_pos, &needle, code_rect);
+            let hits = search_highlight::galley_matches(&galley, text_pos, needle, code_rect);
             search_highlight::paint_hits(&code_painter, &hits, current_match == Some(idx));
             code_painter.galley(text_pos, galley, theme::TEXT_PRIMARY);
 
@@ -1754,6 +1744,22 @@ mod tests {
         assert_eq!(tab.search_matches[tab.search_idx], 5, "not its own result");
         replace(&ctx, &mut tab, false);
         assert_eq!(text(&tab), "aa b aa a");
+    }
+
+    #[test]
+    fn only_what_was_typed_is_replaced() {
+        let replaced = |from: &str, query: &str, match_case: bool| {
+            let (ctx, mut tab) = finding(from, query);
+            tab.search_case = match_case;
+            recompute_search_matches(&mut tab);
+            tab.replace_with = "x".to_owned();
+            replace(&ctx, &mut tab, true);
+            text(&tab).to_owned()
+        };
+        assert_eq!(replaced("foo a foo", "foo ", false), "xa foo");
+        assert_eq!(replaced("user User", "user", false), "x x");
+        assert_eq!(replaced("user User", "user", true), "x User");
+        assert_eq!(replaced("user User", "User", true), "user x");
     }
 
     #[test]

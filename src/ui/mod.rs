@@ -40,6 +40,7 @@ use crate::ui::agent_view::AgentTabState;
 use crate::ui::change_marks::{ChangeMark, change_marks};
 use crate::ui::image_view::ImageTabState;
 use crate::ui::palette::PaletteState;
+use crate::ui::search_highlight::Needle;
 use crate::ui::search_view::{FoundHit, SearchTabState};
 use crate::worker::{EditorSeed, GitActionKind, OpenTarget};
 
@@ -625,6 +626,8 @@ pub struct OpenTab {
     pub goto_line: Option<usize>,
     pub search_open: bool,
     pub search_query: String,
+    /// The find bar tells `User` from `user`.
+    pub search_case: bool,
     /// The find bar takes the keyboard the next time it is drawn.
     pub search_focus: bool,
     pub replace_with: String,
@@ -699,6 +702,7 @@ impl OpenTab {
             goto_line: None,
             search_open: false,
             search_query: String::new(),
+            search_case: false,
             search_focus: false,
             replace_with: String::new(),
             search_matches: Vec::new(),
@@ -719,6 +723,20 @@ impl OpenTab {
             .as_ref()
             .map(|e| e.text.as_str())
             .or(self.preview_text.as_deref())
+    }
+
+    /// What the find bar looks for, open or not.
+    pub fn needle(&self) -> Needle {
+        Needle::new(&self.search_query, self.search_case)
+    }
+
+    /// What is highlighted: nothing with the find bar closed.
+    pub fn visible_needle(&self) -> Needle {
+        if self.search_open {
+            self.needle()
+        } else {
+            Needle::default()
+        }
     }
 
     /// Changes when the searched content does: the mode, or the length of its text.
