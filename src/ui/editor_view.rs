@@ -3,8 +3,8 @@ use std::ops::Range;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    CornerRadius, Event, FontId, Frame, Id, Key, Label, Margin, Modifiers, Rangef, Rect, RichText,
-    ScrollArea, Shape, Stroke, TextBuffer, TextEdit, Ui, pos2, vec2,
+    CornerRadius, Event, FontId, Frame, Id, Key, Label, Margin, Rangef, Rect, RichText, ScrollArea,
+    Shape, Stroke, TextBuffer, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::theme;
@@ -174,14 +174,8 @@ fn is_typing(event: &Event) -> bool {
     )
 }
 
-/// Alt+Down and Alt+Up. The key is taken, or the text field would also move the cursor.
+/// Alt+Down and Alt+Up.
 pub fn step_change(ctx: &egui::Context, tab: &mut OpenTab, forward: bool) {
-    let key = if forward {
-        Key::ArrowDown
-    } else {
-        Key::ArrowUp
-    };
-    ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key));
     let Some(editor) = &tab.editor else {
         return;
     };
@@ -402,7 +396,7 @@ pub fn show_editor_view(
 mod tests {
     use std::path::PathBuf;
 
-    use egui::{Context, RawInput};
+    use egui::{Context, Modifiers, RawInput};
 
     use super::*;
     use crate::git::DiffSource;
@@ -491,17 +485,8 @@ mod tests {
         };
         assert_eq!(marked(&tab), [(1, 2)]);
 
-        let mut output = ctx.run_ui(
-            RawInput {
-                events: vec![press(Key::ArrowDown, Modifiers::ALT)],
-                ..Default::default()
-            },
-            |ui| {
-                step_change(ui.ctx(), &mut tab, true);
-                show_editor_view(ui, 0, &mut tab, 13.0, &mut Vec::new());
-            },
-        );
-        output.textures_delta.clear();
+        step_change(&ctx, &mut tab, true);
+        draw(&ctx, &mut tab);
         draw_with(&ctx, &mut tab, vec![Event::Text("x".to_owned())]);
         assert_eq!(text(&tab), "a\nxb\nc\nd");
 

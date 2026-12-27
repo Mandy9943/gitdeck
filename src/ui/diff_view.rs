@@ -48,9 +48,7 @@ pub fn show_pane(
         return;
     };
     let tab = &mut tabs[idx];
-    if std::mem::take(&mut tab.just_shown) {
-        give_keyboard(ui.ctx(), tab);
-    }
+    give_keyboard(ui.ctx(), tab);
     // An id of the tab's own keeps its scroll position when it moves to the other side.
     let mut body = ui.new_child(
         UiBuilder::new()
@@ -70,7 +68,12 @@ pub fn show_pane(
 
 /// The keyboard goes to the terminal or the editor of a tab that was just shown. Any
 /// other tab takes it away from the terminal that had it.
-fn give_keyboard(ctx: &egui::Context, tab: &OpenTab) {
+fn give_keyboard(ctx: &egui::Context, tab: &mut OpenTab) {
+    // A dialog keeps the keyboard to itself until the frame after it closes.
+    if !tab.just_shown || ctx.memory(|m| m.top_modal_layer().is_some()) {
+        return;
+    }
+    tab.just_shown = false;
     if let Some(search) = &tab.search {
         focus_and_select(ctx, search_view::field_id(tab.id), &search.query.text);
         return;
@@ -346,9 +349,15 @@ fn show_shortcuts_card(ui: &mut Ui) {
                 ui.add_space(8.0);
                 for (key, desc) in [
                     ("Ctrl+R", "Refresh all repositories"),
+                    ("Ctrl+P", "Open a file by name, or name:line"),
+                    ("Ctrl+Shift+F", "Search text in the whole workspace"),
+                    ("F4 / Shift+F4", "Open the next / previous search result"),
                     ("Ctrl+S", "Save quick-edit buffer"),
-                    ("Ctrl+F", "Find inside active diff"),
-                    ("Alt+Down / Alt+Up", "Jump to next / previous diff hunk"),
+                    ("Ctrl+F", "Find in the file, and replace while editing"),
+                    ("Ctrl+G", "Go to a line of the file"),
+                    ("Alt+Down / Alt+Up", "Jump to next / previous change"),
+                    ("Tab / Shift+Tab", "Indent / unindent the selected lines"),
+                    ("Ctrl+/", "Comment or uncomment the selected lines"),
                     ("Ctrl+Enter", "Commit staged changes"),
                     ("Ctrl+W", "Close active tab"),
                     (
@@ -1670,9 +1679,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            if std::mem::take(&mut tab.just_shown) {
-                give_keyboard(ui.ctx(), tab);
-            }
+            give_keyboard(ui.ctx(), tab);
             show_tab_body(ui, 0, tab, false, 13.0, &[], &mut Vec::new());
         });
         output.textures_delta.clear();
@@ -1720,6 +1727,22 @@ mod tests {
         draw(&ctx, &mut tab, Vec::new());
         draw(&ctx, &mut tab, typed("y"));
         assert_eq!(text(&tab), "one x\ntwo x\nthree xy", "from the match");
+    }
+
+    #[test]
+    fn a_closed_dialog_gives_the_keyboard_back() {
+        let (ctx, mut tab) = finding("one", "");
+        close_search(&mut tab);
+        draw(&ctx, &mut tab, Vec::new());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::Modal::new(Id::unique("dialog")).show(ui.ctx(), |ui| ui.label("Sure?"));
+        });
+        output.textures_delta.clear();
+        tab.just_shown = true;
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, typed("x"));
+        assert!(text(&tab).contains('x'));
     }
 
     #[test]

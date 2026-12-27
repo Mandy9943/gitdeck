@@ -785,6 +785,7 @@ impl eframe::App for GitDeckApp {
         modals::show_modals(&ctx, &mut self.modal, &mut commands);
         if palette_open && self.modal.is_none() {
             self.return_keyboard();
+            ctx.request_repaint();
         }
 
         if (self.config.sidebar_width - prev_sidebar_w).abs() > 1.0

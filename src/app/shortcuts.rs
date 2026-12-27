@@ -318,6 +318,10 @@ mod tests {
         let (keys, text) = frame(vec![press(Key::W, ctrl | Modifiers::SHIFT)]);
         assert_eq!((keys.close_tab, keys.close_side), (false, true));
         assert_eq!(text, "one two\nthree");
+        let (keys, _) = frame(vec![press(Key::ArrowUp, Modifiers::ALT)]);
+        assert!(keys.previous_change);
+        let (_, text) = frame(vec![Event::Text("!".into())]);
+        assert_eq!(text, "one two\nthree!", "the cursor has not moved");
     }
 
     #[test]
