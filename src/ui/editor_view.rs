@@ -29,6 +29,15 @@ fn line_start(text: &str, line: usize) -> (usize, usize) {
     start
 }
 
+/// A file never written on has no cursor, and egui would type at its end.
+pub fn start_at_the_top(ctx: &egui::Context, tab_id: u64) {
+    let id = editor_id(tab_id);
+    let cursor = TextEditState::load(ctx, id).and_then(|state| state.cursor.char_range());
+    if cursor.is_none() {
+        put_cursor(ctx, id, 0);
+    }
+}
+
 fn put_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     let cursor = CCursor::new(char_index);

@@ -73,7 +73,8 @@ fn give_keyboard(ctx: &egui::Context, tab: &mut OpenTab) {
     if !tab.just_shown || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return;
     }
-    tab.just_shown = false;
+    // A file being opened gets it once there is something to write on.
+    tab.just_shown = tab.loading && tab.mode == TabMode::Edit;
     if let Some(search) = &tab.search {
         focus_and_select(ctx, search_view::field_id(tab.id), &search.query.text);
         return;
@@ -81,6 +82,7 @@ fn give_keyboard(ctx: &egui::Context, tab: &mut OpenTab) {
     let target = match &tab.agent {
         Some(agent) => Some(agent_term::terminal_id(&agent.address)),
         None if tab.mode == TabMode::Edit && tab.editor.is_some() && !tab.loading => {
+            editor_view::start_at_the_top(ctx, tab.id);
             Some(editor_view::editor_id(tab.id))
         }
         None => None,
@@ -1717,6 +1719,21 @@ mod tests {
         draw(&ctx, &mut tab, Vec::new());
         draw(&ctx, &mut tab, typed("y"));
         assert_eq!(text(&tab), "one x\ntwo x\nthree xy", "from the match");
+    }
+
+    #[test]
+    fn a_file_opened_to_edit_gets_the_keyboard_once_loaded() {
+        let (_, mut tab) = finding("one\ntwo", "");
+        let ctx = egui::Context::default();
+        tab.search_open = false;
+        tab.loading = true;
+        tab.just_shown = true;
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, Vec::new());
+        tab.loading = false;
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, typed("x"));
+        assert_eq!(text(&tab), "xone\ntwo", "at the start");
     }
 
     #[test]
