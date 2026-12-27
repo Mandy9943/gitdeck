@@ -84,6 +84,36 @@ pub fn take_global_shortcuts(ctx: &egui::Context) -> Vec<GlobalShortcut> {
     taken
 }
 
+/// The shortcuts that a focused terminal keeps for its program.
+struct AppKeys {
+    history: bool,
+    refresh: bool,
+    close_tab: bool,
+    close_side: bool,
+    save: bool,
+    find: bool,
+    next_change: bool,
+    previous_change: bool,
+}
+
+fn take_app_keys(ctx: &egui::Context) -> AppKeys {
+    ctx.input_mut(|i| {
+        // Taken out: the editor deletes a letter with Ctrl+H and a word with Ctrl+W.
+        let mut pressed = |modifiers, key| i.consume_key(modifiers, key);
+        AppKeys {
+            // Shift first: Ctrl+W also matches with Shift held.
+            close_side: pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::W),
+            close_tab: pressed(Modifiers::COMMAND, Key::W),
+            history: pressed(Modifiers::COMMAND, Key::H),
+            refresh: pressed(Modifiers::COMMAND, Key::R),
+            save: pressed(Modifiers::COMMAND, Key::S),
+            find: pressed(Modifiers::COMMAND, Key::F),
+            next_change: pressed(Modifiers::ALT, Key::ArrowDown),
+            previous_change: pressed(Modifiers::ALT, Key::ArrowUp),
+        }
+    })
+}
+
 impl GitDeckApp {
     fn run_global_shortcut(
         &mut self,
@@ -144,26 +174,7 @@ impl GitDeckApp {
             return;
         }
 
-        let ctrl_h = ctx
-            .input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::H));
-        if ctrl_h {
-            commands.push(UiCommand::ToggleHistory);
-        }
-        let (ctrl_r, ctrl_w, ctrl_shift_w, ctrl_s, ctrl_f, alt_down, alt_up) = ctx.input(|i| {
-            // matches_logically ignores an extra Shift, so Ctrl+W must rule it out itself.
-            let ctrl_any_w =
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::W);
-            (
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::R),
-                ctrl_any_w && !i.modifiers.shift,
-                ctrl_any_w && i.modifiers.shift,
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::S),
-                i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::F),
-                i.modifiers.matches_logically(Modifiers::ALT) && i.key_pressed(Key::ArrowDown),
-                i.modifiers.matches_logically(Modifiers::ALT) && i.key_pressed(Key::ArrowUp),
-            )
-        });
-
+        let keys = take_app_keys(ctx);
         // Terminals keep it: agents use it.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
             self.open_palette(":");
@@ -174,34 +185,39 @@ impl GitDeckApp {
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F4)) {
             self.open_next_result(true);
         }
-        if ctrl_r {
+        if keys.history {
+            commands.push(UiCommand::ToggleHistory);
+        }
+        if keys.refresh {
             commands.push(UiCommand::RefreshAll);
         }
-        if ctrl_w && let Some(idx) = self.focused_idx() {
+        if keys.close_tab
+            && let Some(idx) = self.focused_idx()
+        {
             commands.push(UiCommand::CloseTab(idx));
         }
-        if ctrl_shift_w && !self.tabs.is_empty() {
+        if keys.close_side && !self.tabs.is_empty() {
             commands.push(UiCommand::CloseTabs(self.panes.focused(), TabScope::All));
         }
-        if ctrl_s
+        if keys.save
             && let Some(idx) = self.focused_idx()
             && self.tabs.get(idx).is_some_and(|t| t.is_dirty())
         {
             commands.push(UiCommand::SaveTab(idx));
         }
-        if ctrl_f
+        if keys.find
             && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             diff_view::toggle_search(ctx, tab);
         }
-        if (alt_down || alt_up)
+        if (keys.next_change || keys.previous_change)
             && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
             match tab.mode {
-                TabMode::Edit => editor_view::step_change(ctx, tab, alt_down),
-                TabMode::Diff => tab.step_hunk(alt_down),
+                TabMode::Edit => editor_view::step_change(ctx, tab, keys.next_change),
+                TabMode::Diff => tab.step_hunk(keys.next_change),
                 TabMode::Preview => {}
             }
         }
@@ -269,6 +285,39 @@ mod tests {
         let (taken, left) = take_from(&ctx, &pressed);
         assert_eq!(taken, vec![GlobalShortcut::OpenFile]);
         assert_eq!(left, vec![go_to_line], "agents use Ctrl+G");
+    }
+
+    #[test]
+    fn shortcuts_do_not_change_the_text_being_edited() {
+        let ctx = egui::Context::default();
+        let mut text = "one two\nthree".to_owned();
+        let id = egui::Id::unique("editor");
+        let mut frame = |events: Vec<Event>| {
+            let mut keys = None;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                keys = Some(take_app_keys(ui.ctx()));
+                ui.add(egui::TextEdit::multiline(&mut text).id(id));
+            });
+            output.textures_delta.clear();
+            (keys.unwrap(), text.clone())
+        };
+        frame(Vec::new());
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(vec![press(Key::End, Modifiers::COMMAND)]);
+
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let (keys, text) = frame(vec![press(Key::H, ctrl)]);
+        assert_eq!((keys.history, text.as_str()), (true, "one two\nthree"));
+        let (keys, text) = frame(vec![press(Key::W, ctrl)]);
+        assert_eq!((keys.close_tab, keys.close_side), (true, false));
+        assert_eq!(text, "one two\nthree");
+        let (keys, text) = frame(vec![press(Key::W, ctrl | Modifiers::SHIFT)]);
+        assert_eq!((keys.close_tab, keys.close_side), (false, true));
+        assert_eq!(text, "one two\nthree");
     }
 
     #[test]
