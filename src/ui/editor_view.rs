@@ -1,12 +1,16 @@
+use std::ops::Range;
+
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    CornerRadius, FontId, Frame, Id, Label, Margin, RichText, ScrollArea, TextBuffer, TextEdit, Ui,
+    CornerRadius, Event, FontId, Frame, Id, Key, Label, Margin, RichText, ScrollArea, TextBuffer,
+    TextEdit, Ui,
 };
 
 use crate::theme;
 use crate::ui::search_highlight;
-use crate::ui::{OpenTab, UiCommand};
+use crate::ui::text_edits::{self, Edit, Indent};
+use crate::ui::{EditorBuffer, OpenTab, UiCommand};
 
 pub fn editor_id(tab_id: u64) -> Id {
     Id::unique(("editor", tab_id))
@@ -30,6 +34,137 @@ fn put_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
     state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
     state.store(ctx, id);
     ctx.memory_mut(|m| m.request_focus(id));
+}
+
+fn selection(state: &TextEditState) -> Option<Range<usize>> {
+    let range = state.cursor.char_range()?.as_sorted_char_range();
+    Some(usize::from(range.start)..usize::from(range.end))
+}
+
+/// Changes the text as one step to undo, apart from what was typed right before.
+pub fn apply_edit(ctx: &egui::Context, id: Id, text: &mut String, edit: Edit) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let mut undoer = state.undoer();
+    if let Some(cursor) = state.cursor.char_range() {
+        undoer.add_undo(&(cursor, text.clone()));
+    }
+    *text = edit.text;
+    let selected = CCursorRange::two(
+        CCursor::new(edit.selection.start),
+        CCursor::new(edit.selection.end),
+    );
+    undoer.add_undo(&(selected, text.clone()));
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(selected));
+    state.store(ctx, id);
+}
+
+/// The keys egui does not handle the way a code editor should.
+enum EditorKey {
+    Indent,
+    Unindent,
+    NewLine,
+    Comment,
+    Close(char),
+}
+
+impl EditorKey {
+    fn of(event: &Event) -> Option<Self> {
+        match event {
+            Event::Text(text) => match text.as_str() {
+                "}" => Some(Self::Close('}')),
+                ")" => Some(Self::Close(')')),
+                "]" => Some(Self::Close(']')),
+                _ => None,
+            },
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => match key {
+                Key::Tab if modifiers.is_none() => Some(Self::Indent),
+                Key::Tab if modifiers.shift_only() => Some(Self::Unindent),
+                Key::Enter if modifiers.is_none() => Some(Self::NewLine),
+                Key::Slash if modifiers.command_only() => Some(Self::Comment),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn edit(&self, text: &str, selection: Range<usize>, path: &str) -> Option<Edit> {
+        let unit = || Indent::of(path, text);
+        match self {
+            Self::Indent => Some(text_edits::indent(text, selection, unit())),
+            Self::Unindent => Some(text_edits::unindent(text, selection, unit())),
+            Self::NewLine => Some(text_edits::new_line(text, selection, unit(), path)),
+            Self::Comment => text_edits::toggle_comment(text, selection, path),
+            Self::Close(bracket) => text_edits::close_block(text, selection, unit(), *bracket),
+        }
+    }
+}
+
+/// Handles the editor's own keys before the text field sees them. True if they changed
+/// the text.
+fn take_editor_keys(ctx: &egui::Context, id: Id, editor: &mut EditorBuffer, path: &str) -> bool {
+    let queued = std::mem::take(&mut editor.queued_keys);
+    if !ctx.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+    let mut events = queued;
+    events.extend(ctx.input_mut(|i| std::mem::take(&mut i.events)));
+
+    let mut changed = false;
+    let mut left = Vec::with_capacity(events.len());
+    // Something the text field has to handle first.
+    let mut waiting = false;
+    let mut events = events.into_iter();
+    while let Some(event) = events.next() {
+        let own = EditorKey::of(&event);
+        if own.is_some() && waiting {
+            editor.queued_keys.push(event);
+            let (keys, rest) = events.partition(is_typing);
+            editor.queued_keys.extend::<Vec<_>>(keys);
+            left.extend::<Vec<_>>(rest);
+            ctx.request_repaint();
+            break;
+        }
+        let selection = TextEditState::load(ctx, id).and_then(|state| selection(&state));
+        let edit = own
+            .as_ref()
+            .zip(selection)
+            .and_then(|(key, selection)| key.edit(&editor.text, selection, path));
+        match (edit, own) {
+            (Some(edit), _) => {
+                apply_edit(ctx, id, &mut editor.text, edit);
+                changed = true;
+            }
+            // Without comments in the language, the key does nothing.
+            (None, Some(EditorKey::Comment)) => {}
+            _ => {
+                waiting |= is_typing(&event);
+                left.push(event);
+            }
+        }
+    }
+    ctx.input_mut(|i| i.events = left);
+    if changed {
+        editor.edited();
+    }
+    changed
+}
+
+fn is_typing(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Text(_)
+            | Event::Key { pressed: true, .. }
+            | Event::Paste(_)
+            | Event::Copy
+            | Event::Cut
+            | Event::Ime(_)
+    )
 }
 
 pub fn show_editor_view(
@@ -57,6 +192,7 @@ pub fn show_editor_view(
     };
 
     let goto = tab.goto_line.take();
+    let edited = take_editor_keys(ui.ctx(), editor_id(tab.id), editor, &file_path);
 
     // Action bar inside editor mode
     Frame::NONE
@@ -151,9 +287,9 @@ pub fn show_editor_view(
                             };
 
                         let slot = search_highlight::begin(ui);
-                        let resp = ui.add_sized(
-                            [avail_w, ui.available_height().max(360.0)],
-                            TextEdit::multiline(text_buf)
+                        let size = [avail_w, ui.available_height().max(360.0)];
+                        let resp = ui.add_sized(size, |ui: &mut Ui| {
+                            let output = TextEdit::multiline(text_buf)
                                 .font(FontId::monospace(font_size))
                                 .id(editor_id(tab.id))
                                 .code_editor()
@@ -161,8 +297,15 @@ pub fn show_editor_view(
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(6, 2))
                                 .frame(Frame::NONE)
-                                .layouter(&mut layouter),
-                        );
+                                .layouter(&mut layouter)
+                                .show(ui);
+                            if edited && let Some(cursor) = output.cursor_range {
+                                let cursor = output.galley.pos_from_cursor(cursor.primary);
+                                let at = output.galley_pos.to_vec2();
+                                ui.scroll_to_rect(cursor.translate(at), None);
+                            }
+                            output.response.response
+                        });
                         let found = search_highlight::follow_current(
                             ui,
                             slot,
@@ -179,8 +322,7 @@ pub fn show_editor_view(
                     .inner;
 
                 if text_changed {
-                    editor.dirty = editor.text != editor.saved_text;
-                    editor.rebuild_gutter();
+                    editor.edited();
                 }
             });
             *content_h = output.content_size.y;
@@ -191,11 +333,11 @@ pub fn show_editor_view(
 mod tests {
     use std::path::PathBuf;
 
-    use egui::{Context, RawInput};
+    use egui::{Context, Modifiers, RawInput};
 
     use super::*;
     use crate::git::DiffSource;
-    use crate::ui::{EditorBuffer, TabMode};
+    use crate::ui::TabMode;
 
     fn file_tab() -> OpenTab {
         let source = DiffSource::WorkingFile {
@@ -205,10 +347,84 @@ mod tests {
     }
 
     fn draw(ctx: &Context, tab: &mut OpenTab) {
-        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        draw_with(ctx, tab, Vec::new());
+    }
+
+    fn draw_with(ctx: &Context, tab: &mut OpenTab, events: Vec<Event>) {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
             show_editor_view(ui, 0, tab, 13.0, &mut Vec::new());
         });
         output.textures_delta.clear();
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// An editor on screen with the cursor at the start of `line`.
+    fn editing(text: &str, line: usize) -> (Context, OpenTab) {
+        let ctx = Context::default();
+        let mut tab = file_tab();
+        tab.loading = false;
+        tab.editor = Some(EditorBuffer::from_text(text.to_owned()));
+        tab.go_to_line(line);
+        draw(&ctx, &mut tab);
+        draw(&ctx, &mut tab);
+        (ctx, tab)
+    }
+
+    fn text(tab: &OpenTab) -> &str {
+        &tab.editor.as_ref().unwrap().text
+    }
+
+    #[test]
+    fn an_edit_is_undone_on_its_own() {
+        let (ctx, mut tab) = editing("a\nb", 2);
+        draw_with(&ctx, &mut tab, vec![Event::Text("x".to_owned())]);
+        draw_with(&ctx, &mut tab, vec![press(Key::Slash, Modifiers::COMMAND)]);
+        assert_eq!(text(&tab), "a\n// xb");
+        assert!(tab.is_dirty());
+        draw_with(&ctx, &mut tab, vec![Event::Text("y".to_owned())]);
+        assert_eq!(text(&tab), "a\n// xyb", "the cursor moved along");
+        let undo = || vec![press(Key::Z, Modifiers::COMMAND)];
+        draw_with(&ctx, &mut tab, undo());
+        assert_eq!(text(&tab), "a\n// xb");
+        draw_with(&ctx, &mut tab, undo());
+        assert_eq!(text(&tab), "a\nxb");
+    }
+
+    #[test]
+    fn keys_typed_within_one_frame_keep_their_order() {
+        let (ctx, mut tab) = editing("a\n", 2);
+        let typed = |s: &str| Event::Text(s.to_owned());
+        let enter = || press(Key::Enter, Modifiers::NONE);
+        let events = vec![typed("if {"), enter(), typed("b"), enter(), typed("}")];
+        draw_with(&ctx, &mut tab, events);
+        for _ in 0..4 {
+            draw(&ctx, &mut tab);
+        }
+        assert_eq!(text(&tab), "a\nif {\n    b\n}");
+    }
+
+    #[test]
+    fn a_file_with_windows_line_ends_is_edited_where_the_cursor_is() {
+        for (original, saved) in [("a\r\nb\r\nc", "a\r\nb\r\nxc"), ("a\r\nb\nc", "a\r\nb\nxc")] {
+            let (ctx, mut tab) = editing(original, 3);
+            draw_with(&ctx, &mut tab, vec![Event::Text("x".to_owned())]);
+            let editor = tab.editor.as_ref().unwrap();
+            assert_eq!(editor.on_disk(&editor.text), saved);
+            assert_eq!(editor.on_disk(&editor.saved_text), original);
+        }
     }
 
     #[test]

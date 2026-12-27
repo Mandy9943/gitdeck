@@ -11,8 +11,10 @@ pub mod panes;
 pub mod search_highlight;
 pub mod sidebar;
 pub mod term_text;
+pub mod text_edits;
 pub mod toolbar;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
@@ -369,6 +371,11 @@ pub struct EditorBuffer {
     pub gutter: String,
     /// The version in git it is compared against; None when there is none.
     pub base: Option<String>,
+    /// Every line of the file ends in `\r\n`. Here they end in `\n`, and saving puts it
+    /// back: what is drawn has no `\r`, and the cursor counts what is drawn.
+    windows_lines: bool,
+    /// Keys that came in the same frame after one of the editor's own; they go next.
+    pub queued_keys: Vec<egui::Event>,
     pub cache: EditorRenderCache,
 }
 
@@ -379,6 +386,14 @@ impl EditorBuffer {
             base,
             highlighter,
         } = seed;
+        let windows_lines =
+            text.contains('\n') && text.matches('\n').count() == text.matches("\r\n").count();
+        let (text, base) = if windows_lines {
+            let unix = |text: String| text.replace("\r\n", "\n");
+            (unix(text), base.map(unix))
+        } else {
+            (text, base)
+        };
         let mut buf = Self {
             saved_text: text.clone(),
             text,
@@ -386,6 +401,8 @@ impl EditorBuffer {
             line_count: 1,
             gutter: String::new(),
             base,
+            windows_lines,
+            queued_keys: Vec::new(),
             cache: EditorRenderCache {
                 cached_hash: 0,
                 cached_font_bits: 0,
@@ -400,10 +417,12 @@ impl EditorBuffer {
     /// Takes the file as it is on disk now. Unsaved edits stay, and so does what is on
     /// screen when the text is the same: drawing a big file again freezes the window.
     pub fn reload(&mut self, seed: EditorSeed) {
-        if self.dirty || self.text == seed.text {
-            self.base = seed.base;
+        let fresh = Self::load(seed);
+        let same = self.text == fresh.text && self.windows_lines == fresh.windows_lines;
+        if self.dirty || same {
+            self.base = fresh.base;
         } else {
-            *self = Self::load(seed);
+            *self = fresh;
         }
     }
 
@@ -414,6 +433,22 @@ impl EditorBuffer {
             base: None,
             highlighter: Default::default(),
         })
+    }
+
+    /// `text` with the line ends of the file.
+    pub fn on_disk<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if self.windows_lines {
+            // A paste may have brought some of its own.
+            Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    /// After the text changed.
+    pub fn edited(&mut self) {
+        self.dirty = self.text != self.saved_text;
+        self.rebuild_gutter();
     }
 
     pub fn revert(&mut self) {

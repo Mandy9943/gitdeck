@@ -255,7 +255,7 @@ impl EditorHighlighter {
             color,
             ..Default::default()
         };
-        for (i, line) in self.lines.iter().enumerate() {
+        for (i, (line, raw)) in self.lines.iter().zip(text.split('\n')).enumerate() {
             if i > 0 {
                 job.append("\n", 0.0, format(DEFAULT_FG));
             }
@@ -264,6 +264,10 @@ impl EditorHighlighter {
                 let (token, after) = rest.split_at(len);
                 job.append(token, 0.0, format(color));
                 rest = after;
+            }
+            // Invisible, but the cursor counts characters of this job.
+            if raw.ends_with('\r') {
+                job.append("\r", 0.0, format(DEFAULT_FG));
             }
         }
         job

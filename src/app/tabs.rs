@@ -132,7 +132,7 @@ impl GitDeckApp {
             return false;
         };
         let changed = resolve_repo_path(&tab.repo_root, tab.source.file_path(), false)
-            .and_then(|path| changed_on_disk(&path, &editor.saved_text));
+            .and_then(|path| changed_on_disk(&path, &editor.on_disk(&editor.saved_text)));
         let (tab_id, title) = (tab.id, tab.title.clone());
         match changed {
             Ok(false) => self.write_tab(idx),
@@ -157,8 +157,11 @@ impl GitDeckApp {
             return false;
         };
         let (tab_id, title) = (tab.id, tab.title.clone());
-        let written = resolve_repo_path(&tab.repo_root, tab.source.file_path(), false)
-            .and_then(|path| fs::write(path, &editor.text).map_err(|e| e.to_string()));
+        let written =
+            resolve_repo_path(&tab.repo_root, tab.source.file_path(), false).and_then(|path| {
+                let text = editor.on_disk(&editor.text);
+                fs::write(path, text.as_bytes()).map_err(|e| e.to_string())
+            });
         match written {
             Ok(()) => {
                 editor.saved_text = editor.text.clone();
