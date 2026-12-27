@@ -12,12 +12,7 @@ impl GitDeckApp {
         self.file_list_seq += 1;
         self.worker.send(WorkerRequest::ListFiles {
             seq: self.file_list_seq,
-            repos: self
-                .repos
-                .iter()
-                .filter(|r| r.entry.enabled)
-                .map(|r| r.entry.root.clone())
-                .collect(),
+            repos: self.enabled_repos(),
             workspace,
         });
         let focused = self.panes.focused_tab();
@@ -81,7 +76,7 @@ impl GitDeckApp {
     pub(super) fn side_for_file(&self, other: bool) -> Side {
         let on_agent = self
             .focused_idx()
-            .is_some_and(|idx| !self.tabs[idx].is_file_tab());
+            .is_some_and(|idx| self.tabs[idx].agent.is_some());
         let side = if on_agent {
             Side::Left
         } else {
@@ -91,7 +86,7 @@ impl GitDeckApp {
     }
 
     /// Text and images open here; the rest, with the default application.
-    pub(super) fn open_found(&mut self, file: FoundFile, line: Option<usize>, side: Option<Side>) {
+    pub(super) fn open_found(&mut self, file: FoundFile, line: Option<usize>, place: NewTab) {
         let full = file.full_path();
         let has_tab = self.tabs.iter().any(|t| {
             t.repo_root == file.root && t.source.working_path() == Some(file.path.as_str())
@@ -101,16 +96,87 @@ impl GitDeckApp {
             return;
         }
         let start_in_edit = line.is_some() || !gitdeck::media::is_markdown_path(&file.path);
-        self.show_file(file, start_in_edit, side);
+        self.show_file(file, start_in_edit, place);
         if let Some(line) = line {
             self.go_to_line(line);
+        }
+    }
+
+    fn enabled_repos(&self) -> Vec<PathBuf> {
+        let enabled = self.repos.iter().filter(|r| r.entry.enabled);
+        enabled.map(|r| r.entry.root.clone()).collect()
+    }
+
+    pub(super) fn search_tab(&mut self) -> Option<&mut OpenTab> {
+        self.tabs.iter_mut().find(|t| t.search.is_some())
+    }
+
+    /// Opens the search tab, or goes back to it, with the text selected in the editor.
+    pub(super) fn open_search(&mut self, ctx: &egui::Context) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let selected = self
+            .focused_idx()
+            .and_then(|idx| editor_view::selected_text(ctx, &self.tabs[idx]))
+            .filter(|text| !text.trim().is_empty() && !text.contains('\n'));
+        let id = match self.search_tab() {
+            Some(tab) => tab.id,
+            None => {
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                self.tabs.push(new_search_tab(id, workspace));
+                id
+            }
+        };
+        self.show_tab(id);
+        if let Some(text) = selected {
+            if let Some(search) = self.search_tab().and_then(|t| t.search.as_mut()) {
+                search.query.text = text;
+            }
+            self.run_search();
+        }
+    }
+
+    pub(super) fn run_search(&mut self) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        self.search_seq += 1;
+        let (seq, repos) = (self.search_seq, self.enabled_repos());
+        let Some(search) = self.search_tab().and_then(|t| t.search.as_mut()) else {
+            return;
+        };
+        search.start(seq);
+        let query = search.query.clone();
+        self.worker.search(seq, repos, workspace, query);
+    }
+
+    pub(super) fn stop_search(&mut self) {
+        self.search_seq += 1;
+        self.worker.stop_search(self.search_seq);
+    }
+
+    pub(super) fn open_hit(&mut self, hit: FoundHit, beside: bool) {
+        let Some(list_side) = self.search_tab().map(|t| t.side) else {
+            return;
+        };
+        let side = self.panes.result_side(list_side, beside);
+        self.open_found(hit.file, Some(hit.line), NewTab::Passing(side));
+    }
+
+    /// F4 and Shift+F4: the results are walked without going back to the list.
+    pub(super) fn open_next_result(&mut self, forward: bool) {
+        let search = self.search_tab().and_then(|t| t.search.as_mut());
+        if let Some(hit) = search.and_then(|search| search.step(forward)) {
+            self.open_hit(hit, false);
         }
     }
 
     /// Opens a file picked in the workspace tree.
     pub(super) fn open_workspace_file(&mut self, path: String, start_in_edit: bool) {
         if let Some(file) = self.workspace_file(path) {
-            self.show_file(file, start_in_edit, None);
+            self.show_file(file, start_in_edit, NewTab::Default);
         }
     }
 
@@ -122,7 +188,7 @@ impl GitDeckApp {
             .and_then(|ws| worktree::workspace_relative(ws, &path))
             .and_then(|inside| self.workspace_file(inside));
         match inside {
-            Some(file) => self.open_found(file, line, None),
+            Some(file) => self.open_found(file, line, NewTab::Default),
             None => self.worker.send(WorkerRequest::OpenPath(path)),
         }
     }
@@ -145,7 +211,7 @@ impl GitDeckApp {
 
     /// Through its repository when it has one (so diff, stage and discard work), as a
     /// plain file otherwise.
-    fn show_file(&mut self, file: FoundFile, start_in_edit: bool, side: Option<Side>) {
+    fn show_file(&mut self, file: FoundFile, start_in_edit: bool, place: NewTab) {
         let FoundFile { root, path } = file;
         let repo = self.repos.iter().find(|r| r.entry.root == root);
         let (name, source) = match repo {
@@ -156,8 +222,24 @@ impl GitDeckApp {
                 (name, DiffSource::LooseFile { path })
             }
         };
-        self.open_or_focus_tab(root, name, source, false, start_in_edit, side);
+        self.open_or_focus_tab(root, name, source, false, start_in_edit, place);
     }
+}
+
+fn new_search_tab(id: u64, workspace: PathBuf) -> OpenTab {
+    // Like an agent's: a source that is never loaded nor taken for a file on disk.
+    let source = DiffSource::CommitFile {
+        hash: "workspace-search".to_owned(),
+        parent_hash: None,
+        path: "search".to_owned(),
+        orig_path: None,
+    };
+    let mut tab = OpenTab::new_loading(id, workspace, String::new(), source, false);
+    tab.title = "Search".to_owned();
+    tab.loading = false;
+    tab.stale = false;
+    tab.search = Some(SearchTabState::default());
+    tab
 }
 
 fn opens_here(path: &Path) -> bool {

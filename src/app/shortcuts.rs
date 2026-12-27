@@ -1,7 +1,6 @@
 use egui::{Event, Key, Modifiers};
 
 use super::*;
-use crate::ui::editor_view;
 
 const CTRL_SHIFT: Modifiers = Modifiers {
     shift: true,
@@ -21,6 +20,7 @@ pub enum GlobalShortcut {
     NewTerminal,
     Dictate,
     OpenFile,
+    SearchWorkspace,
 }
 
 impl GlobalShortcut {
@@ -45,6 +45,7 @@ impl GlobalShortcut {
             Key::Enter => Some(Self::ToggleMaximized),
             // Rather than Ctrl+`: the backtick is a dead key on Spanish layouts.
             Key::T => Some(Self::NewTerminal),
+            Key::F => Some(Self::SearchWorkspace),
             Key::Space => Some(Self::Dictate),
             _ => None,
         }
@@ -84,7 +85,12 @@ pub fn take_global_shortcuts(ctx: &egui::Context) -> Vec<GlobalShortcut> {
 }
 
 impl GitDeckApp {
-    fn run_global_shortcut(&mut self, shortcut: GlobalShortcut, commands: &mut Vec<UiCommand>) {
+    fn run_global_shortcut(
+        &mut self,
+        ctx: &egui::Context,
+        shortcut: GlobalShortcut,
+        commands: &mut Vec<UiCommand>,
+    ) {
         match shortcut {
             GlobalShortcut::NextTab => self.panes.step(&mut self.tabs, true),
             GlobalShortcut::PreviousTab => self.panes.step(&mut self.tabs, false),
@@ -107,6 +113,7 @@ impl GitDeckApp {
                     commands.push(UiCommand::NewTerminal(folder));
                 }
             }
+            GlobalShortcut::SearchWorkspace => self.open_search(ctx),
             GlobalShortcut::OpenFile => self.open_palette(""),
             GlobalShortcut::Dictate => {
                 let live = |address: &String| {
@@ -131,7 +138,7 @@ impl GitDeckApp {
             return;
         }
         for shortcut in shortcuts {
-            self.run_global_shortcut(shortcut, commands);
+            self.run_global_shortcut(ctx, shortcut, commands);
         }
         if terminal_focused {
             return;
@@ -160,6 +167,12 @@ impl GitDeckApp {
         // Terminals keep it: agents use it.
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
             self.open_palette(":");
+        }
+        // Shift first: a plain F4 also matches with Shift held.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F4)) {
+            self.open_next_result(false);
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F4)) {
+            self.open_next_result(true);
         }
         if ctrl_r {
             commands.push(UiCommand::RefreshAll);
@@ -256,6 +269,16 @@ mod tests {
         let (taken, left) = take_from(&ctx, &pressed);
         assert_eq!(taken, vec![GlobalShortcut::OpenFile]);
         assert_eq!(left, vec![go_to_line], "agents use Ctrl+G");
+    }
+
+    #[test]
+    fn the_workspace_is_searched_from_a_terminal_too() {
+        let ctx = egui::Context::default();
+        let next_result = press(Key::F4, Modifiers::NONE);
+        let pressed = [press(Key::F, CTRL_SHIFT), next_result.clone()];
+        let (taken, left) = take_from(&ctx, &pressed);
+        assert_eq!(taken, vec![GlobalShortcut::SearchWorkspace]);
+        assert_eq!(left, vec![next_result], "programs have their own F4");
     }
 
     #[test]

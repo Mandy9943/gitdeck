@@ -24,6 +24,7 @@ use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
 use crate::ui::panes::effective_split;
 use crate::ui::search_highlight;
+use crate::ui::search_view;
 use crate::ui::text_edits::replace_matches;
 use crate::ui::{
     AgentTabState, OpenTab, RepoUiState, Side, TabMode, TabScope, UiCommand, file_location_menu,
@@ -70,6 +71,10 @@ pub fn show_pane(
 /// The keyboard goes to the terminal or the editor of a tab that was just shown. Any
 /// other tab takes it away from the terminal that had it.
 fn give_keyboard(ctx: &egui::Context, tab: &OpenTab) {
+    if let Some(search) = &tab.search {
+        focus_and_select(ctx, search_view::field_id(tab.id), &search.query.text);
+        return;
+    }
     let target = match &tab.agent {
         Some(agent) => Some(agent_term::terminal_id(&agent.address)),
         None if tab.mode == TabMode::Edit && tab.editor.is_some() && !tab.loading => {
@@ -98,6 +103,12 @@ fn show_tab_body(
         agent_view::show_agent_tab(ui, agent, terminal, font_size, commands);
         return;
     }
+    if let Some(search) = tab.search.as_mut() {
+        search_view::show_search_tab(ui, tab.id, search, font_size, commands);
+        return;
+    }
+    // Kept even if it is saved before the next result opens.
+    tab.passing &= !tab.is_dirty();
 
     // Sub-header / breadcrumb + actions
     tab.show_split(effective_split(split_diff, ui.available_width()));
@@ -430,20 +441,22 @@ fn show_tab_bar(
                                         } else {
                                             tab.title.clone()
                                         };
+                                        let color = if is_active {
+                                            theme::TEXT_BRIGHT
+                                        } else {
+                                            theme::TEXT_PRIMARY
+                                        };
+                                        let mut title =
+                                            RichText::new(label_text).size(12.0).color(color);
+                                        if tab.passing {
+                                            title = title.italics();
+                                        }
                                         let label_resp = ui
-                                            .add(
-                                                Label::new(
-                                                    RichText::new(label_text).size(12.0).color(
-                                                        if is_active {
-                                                            theme::TEXT_BRIGHT
-                                                        } else {
-                                                            theme::TEXT_PRIMARY
-                                                        },
-                                                    ),
-                                                )
-                                                .sense(Sense::click()),
-                                            )
+                                            .add(Label::new(title).sense(Sense::click()))
                                             .on_hover_cursor(CursorIcon::PointingHand);
+                                        if label_resp.double_clicked() {
+                                            commands.push(UiCommand::KeepTab(tab.id));
+                                        }
                                         let label_resp = match about {
                                             Some(about) => label_resp.on_hover_text(about),
                                             None => label_resp,
@@ -907,6 +920,15 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
     tab.search_content_h = output.content_size.y;
 }
 
+/// Typing in the field replaces what it has.
+fn focus_and_select(ctx: &egui::Context, field: Id, text: &str) {
+    let mut state = TextEditState::load(ctx, field).unwrap_or_default();
+    let all = CCursorRange::select_all_str(text);
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, field);
+    ctx.memory_mut(|m| m.request_focus(field));
+}
+
 fn find_id(tab_id: u64) -> Id {
     Id::unique(("find", tab_id))
 }
@@ -1002,11 +1024,7 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab) {
                         .hint_text("Text to find..."),
                 );
                 if std::mem::take(&mut tab.search_focus) {
-                    resp.request_focus();
-                    let mut state = TextEditState::load(&ctx, find).unwrap_or_default();
-                    let all = CCursorRange::select_all_str(&tab.search_query);
-                    state.cursor.set_char_range(Some(all));
-                    state.store(&ctx, find);
+                    focus_and_select(&ctx, find, &tab.search_query);
                 }
                 if resp.changed() {
                     recompute_search_matches(tab);

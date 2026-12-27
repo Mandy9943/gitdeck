@@ -45,11 +45,13 @@ use crate::ui::agent_term;
 use crate::ui::agent_view::{self, AgentTabState};
 use crate::ui::containers::DockerView;
 use crate::ui::diff_view;
+use crate::ui::editor_view;
 use crate::ui::graph;
 use crate::ui::image_view::ImageTabState;
 use crate::ui::modals;
 use crate::ui::palette::PaletteState;
 use crate::ui::panes as panes_view;
+use crate::ui::search_view::{FoundHit, SearchTabState};
 use crate::ui::sidebar;
 use crate::ui::term_text::paths_text;
 use crate::ui::toolbar;
@@ -61,6 +63,7 @@ use crate::worker::{RepoWatcher, WorkerEvent, WorkerHandle, WorkerRequest, Works
 
 use notices::{NoticeAction, NoticeBoard};
 use panes::Panes;
+use tabs::NewTab;
 
 const MAX_CACHED_COMMIT_FILES: usize = 64;
 
@@ -86,6 +89,7 @@ pub struct GitDeckApp {
     /// What Ctrl+P finds, as last listed.
     found_files: Option<Arc<Vec<FoundFile>>>,
     file_list_seq: u64,
+    search_seq: u64,
     worker: WorkerHandle,
     watcher: RepoWatcher,
     workspace_watcher: WorkspaceWatcher,
@@ -152,6 +156,7 @@ impl GitDeckApp {
             toast: None,
             found_files: None,
             file_list_seq: 0,
+            search_seq: 0,
             worker,
             watcher: RepoWatcher::empty(),
             workspace_watcher: WorkspaceWatcher::empty(),
@@ -219,6 +224,7 @@ impl GitDeckApp {
         };
         self.active_repo_root = None;
         self.tabs.clear();
+        self.stop_search();
         self.panes = Panes::default();
         self.found_files = None;
         self.file_list_seq += 1;
@@ -465,7 +471,7 @@ impl GitDeckApp {
                             DiffSource::WorkingFile { path },
                             false,
                             true,
-                            None,
+                            NewTab::Default,
                         );
                     }
                     TreeRoot::Workspace(workspace) => {
@@ -517,6 +523,7 @@ impl GitDeckApp {
 
                     let active_tab = self.focused_idx().and_then(|idx| self.tabs.get(idx));
                     let mode = match active_tab.map(|tab| tab.mode) {
+                        _ if active_tab.is_some_and(|tab| tab.search.is_some()) => "SEARCH",
                         Some(TabMode::Edit) => "EDIT",
                         Some(TabMode::Diff) => "DIFF",
                         Some(TabMode::Preview) => "PREVIEW",
@@ -598,7 +605,7 @@ impl GitDeckApp {
                             commands.push(UiCommand::ShowContainers(show));
                         }
                     }
-                    if let Some(tab) = active_tab {
+                    if let Some(tab) = active_tab.filter(|tab| tab.search.is_none()) {
                         segment(
                             ui,
                             RichText::new(tab.source.file_path()).color(theme::TEXT_MUTED),

@@ -138,9 +138,40 @@ impl Panes {
     pub fn move_to_other(&mut self, tabs: &mut Vec<OpenTab>, id: u64) {
         if let Some(mut tab) = self.take(tabs, id) {
             tab.side = tab.side.other();
+            tab.passing = false;
             tabs.push(tab);
             self.show(tabs, id);
         }
+    }
+
+    /// Where a result opens: across from the list when both sides are on screen.
+    pub fn result_side(&self, search_side: Side, beside: bool) -> Side {
+        if !beside && self.visible().len() == 2 {
+            search_side.other()
+        } else {
+            search_side
+        }
+    }
+
+    /// Shows a new tab in place of the last result, unless that one is being edited.
+    pub fn show_passing(&mut self, tabs: &mut Vec<OpenTab>, mut tab: OpenTab) {
+        for open in tabs.iter_mut() {
+            open.passing &= !open.is_dirty();
+        }
+        tab.passing = true;
+        let id = tab.id;
+        let last = tabs.iter().position(|t| t.passing);
+        match last {
+            Some(idx) if tabs[idx].side == tab.side => tabs[idx] = tab,
+            _ => {
+                tabs.push(tab);
+                if let Some(idx) = last {
+                    let old = tabs[idx].id;
+                    self.remove(tabs, old);
+                }
+            }
+        }
+        self.show(tabs, id);
     }
 
     pub fn toggle_maximized(&mut self) {
@@ -288,6 +319,58 @@ mod tests {
             (R, Some(1), Some(2))
         );
         assert!(t.iter().find(|tab| tab.id == 1).unwrap().is_dirty());
+    }
+
+    #[test]
+    fn a_result_opens_across_from_the_list() {
+        let mut t = tabs(&[(1, L), (9, R)]);
+        let mut p = Panes::default();
+        p.show(&mut t, 1);
+        assert_eq!(p.result_side(L, false), L, "there is only one side");
+        p.show(&mut t, 9);
+        assert_eq!(p.result_side(L, false), R);
+        assert_eq!(p.result_side(R, false), L);
+        assert_eq!(p.result_side(L, true), L);
+        p.toggle_maximized();
+        assert_eq!(p.result_side(L, false), L);
+        p.toggle_maximized();
+        p.cramped = true;
+        assert_eq!(p.result_side(L, false), L);
+    }
+
+    #[test]
+    fn the_next_result_takes_the_passing_tab() {
+        let mut t = tabs(&[(1, R), (2, R), (3, L)]);
+        let mut p = Panes::default();
+        let result = |id, side| tabs(&[(id, side)]).remove(0);
+        p.show_passing(&mut t, result(4, R));
+        t.push(result(5, R));
+        p.show_passing(&mut t, result(6, R));
+        assert_eq!(ids(&t, R), [1, 2, 6, 5], "in the same place");
+        assert_eq!((p.focused(), p.active(R)), (R, Some(6)));
+        p.show_passing(&mut t, result(7, L));
+        assert_eq!((ids(&t, L), ids(&t, R)), (vec![3, 7], vec![1, 2, 5]));
+
+        p.move_to_other(&mut t, 7);
+        p.show_passing(&mut t, result(8, R));
+        assert_eq!(ids(&t, R), [1, 2, 5, 7, 8], "moving it keeps it");
+    }
+
+    #[test]
+    fn an_edited_passing_tab_stays() {
+        let mut t = Vec::new();
+        let mut p = Panes::default();
+        p.show_passing(&mut t, tabs(&[(1, L)]).remove(0));
+        let mut editor = EditorBuffer::from_text("a".into());
+        editor.text = "b".into();
+        editor.edited();
+        t[0].editor = Some(editor);
+        p.show_passing(&mut t, tabs(&[(2, L)]).remove(0));
+        assert_eq!(ids(&t, L), [1, 2]);
+        // Saved since then, it is still a tab of its own.
+        t[0].editor = None;
+        p.show_passing(&mut t, tabs(&[(3, L)]).remove(0));
+        assert_eq!(ids(&t, L), [1, 3]);
     }
 
     #[test]

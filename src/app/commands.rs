@@ -223,7 +223,7 @@ impl GitDeckApp {
                         source,
                         force_large,
                         start_in_edit,
-                        None,
+                        NewTab::Default,
                     );
                 }
                 UiCommand::RunAction { repo_root, action } => {
@@ -412,7 +412,14 @@ impl GitDeckApp {
                     other_side,
                 } => {
                     let side = self.side_for_file(other_side);
-                    self.open_found(file, line, Some(side));
+                    self.open_found(file, line, NewTab::On(side));
+                }
+                UiCommand::RunSearch => self.run_search(),
+                UiCommand::OpenHit { hit, beside } => self.open_hit(hit, beside),
+                UiCommand::KeepTab(id) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.passing = false;
+                    }
                 }
                 UiCommand::GoToLine(line) => self.go_to_line(line),
                 UiCommand::OpenPath { path, line } => self.open_clicked_path(path, line),

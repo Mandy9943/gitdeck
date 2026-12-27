@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::desktop;
 use crate::git::files::{self, FoundFile};
+use crate::git::grep::{self, MAX_HITS, SearchHit, SearchQuery};
 use crate::git::hunk::{HunkAction, HunkRef, apply_hunk};
 use crate::git::{
     BranchInfo, CommitFile, CommitNode, ConflictSide, DiffDocument, DiffSource, FileChange,
@@ -266,6 +268,15 @@ pub enum WorkerEvent {
     },
     OpenFileFinished(Result<(), String>),
     RepoFsChanged(PathBuf),
+    /// What a search found in one repository, or outside all of them.
+    SearchFound {
+        seq: u64,
+        root: PathBuf,
+        result: Result<Vec<SearchHit>, String>,
+    },
+    SearchDone {
+        seq: u64,
+    },
     FilesListed {
         seq: u64,
         files: Vec<FoundFile>,
@@ -283,6 +294,8 @@ pub struct WorkerHandle {
     req_tx: mpsc::Sender<WorkerRequest>,
     evt_rx: mpsc::Receiver<WorkerEvent>,
     evt_tx: mpsc::Sender<WorkerEvent>,
+    /// The search whose results are still wanted.
+    current_search: Arc<Mutex<u64>>,
     ctx: Context,
 }
 
@@ -320,6 +333,7 @@ impl WorkerHandle {
             req_tx,
             evt_rx,
             evt_tx,
+            current_search: Arc::default(),
             ctx,
         }
     }
@@ -347,6 +361,47 @@ impl WorkerHandle {
             return;
         }
         let _ = self.req_tx.send(req);
+    }
+
+    /// Searches every repository and the loose files, on its own thread. The search
+    /// before it stops: nothing of it is reported from here on.
+    pub fn search(&self, seq: u64, repos: Vec<PathBuf>, workspace: PathBuf, query: SearchQuery) {
+        self.stop_search(seq);
+        let current = Arc::clone(&self.current_search);
+        let tx = self.evt_tx.clone();
+        let ctx = self.ctx.clone();
+        let _ = thread::Builder::new()
+            .name("gitdeck-search".to_owned())
+            .spawn(move || {
+                let report = |event| {
+                    let current = current.lock().expect("search number poisoned");
+                    if *current == seq {
+                        let _ = tx.send(event);
+                        ctx.request_repaint();
+                    }
+                };
+                let found = AtomicUsize::new(0);
+                let mut places: Vec<_> = repos.into_iter().map(SearchPlace::Repo).collect();
+                places.push(SearchPlace::Loose(workspace));
+                in_parallel(places, |place| {
+                    let wanted = *current.lock().expect("search number poisoned") == seq;
+                    if !wanted || found.load(Ordering::Relaxed) > MAX_HITS {
+                        return;
+                    }
+                    let (root, result) = place.search(&query);
+                    let hits = result.as_ref().map_or(1, Vec::len);
+                    if hits > 0 {
+                        found.fetch_add(hits, Ordering::Relaxed);
+                        report(WorkerEvent::SearchFound { seq, root, result });
+                    }
+                });
+                report(WorkerEvent::SearchDone { seq });
+            });
+    }
+
+    /// Drops the search in progress; `seq` is the next one wanted.
+    pub fn stop_search(&self, seq: u64) {
+        *self.current_search.lock().expect("search number poisoned") = seq;
     }
 
     pub fn try_recv(&self) -> Option<WorkerEvent> {
@@ -582,6 +637,28 @@ fn fetch_all(repo_roots: Vec<PathBuf>) -> Vec<(PathBuf, Result<String, String>)>
     })
 }
 
+enum SearchPlace {
+    Repo(PathBuf),
+    /// The files of the workspace that are in no repository.
+    Loose(PathBuf),
+}
+
+impl SearchPlace {
+    fn search(self, query: &SearchQuery) -> (PathBuf, Result<Vec<SearchHit>, String>) {
+        match self {
+            Self::Repo(repo) => {
+                let result = grep::search_repo(&repo, query);
+                (repo, result)
+            }
+            Self::Loose(workspace) => {
+                let files = files::list_loose_files(&workspace, MAX_DISCOVERY_DEPTH);
+                let result = grep::search_files(&workspace, &files, query);
+                (workspace, result)
+            }
+        }
+    }
+}
+
 fn list_all_files(
     repos: Vec<PathBuf>,
     workspace: PathBuf,
@@ -608,27 +685,27 @@ fn list_all_files(
     (found, errors)
 }
 
-/// Runs `work` on every repository, a few at a time, and keeps their order.
-fn in_parallel<R: Send>(repos: Vec<PathBuf>, work: impl Fn(PathBuf) -> R + Sync) -> Vec<R> {
-    let queue = Mutex::new(repos.into_iter().enumerate());
+/// Runs `work` on every item, a few at a time, and keeps their order.
+fn in_parallel<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let queue = Mutex::new(items.into_iter().enumerate());
     let results = Mutex::new(Vec::new());
     thread::scope(|scope| {
         for _ in 0..PARALLEL_REPOS {
             scope.spawn(|| {
                 loop {
-                    let Some((i, repo)) = queue.lock().expect("repo queue poisoned").next() else {
+                    let Some((i, item)) = queue.lock().expect("work queue poisoned").next() else {
                         break;
                     };
-                    let result = work(repo);
+                    let result = work(item);
                     results
                         .lock()
-                        .expect("repo results poisoned")
+                        .expect("work results poisoned")
                         .push((i, result));
                 }
             });
         }
     });
-    let mut results = results.into_inner().expect("repo results poisoned");
+    let mut results = results.into_inner().expect("work results poisoned");
     results.sort_by_key(|(i, _)| *i);
     results.into_iter().map(|(_, result)| result).collect()
 }
@@ -1272,6 +1349,63 @@ mod tests {
         }
         assert_eq!(debounce.take_ready(now), vec![repo]);
         assert_eq!(debounce.next_deadline(), None);
+    }
+
+    #[test]
+    fn only_the_last_search_reports() {
+        let root = std::env::temp_dir().join(format!("gitdeck_search_{}", std::process::id()));
+        let mut repos = Vec::new();
+        for i in 0..12 {
+            let repo = root.join(format!("repo{i}"));
+            fs::create_dir_all(&repo).unwrap();
+            let mut init = Command::new("git");
+            let init = init.arg("init").arg("-q").arg(&repo).status().unwrap();
+            assert!(init.success());
+            fs::write(repo.join("a.txt"), "first\nsecond\n").unwrap();
+            repos.push(repo);
+        }
+        fs::write(root.join("loose.txt"), "second\n").unwrap();
+
+        let worker = WorkerHandle::new(Context::default());
+        let search = |seq, text: &str| {
+            let query = SearchQuery {
+                text: text.to_owned(),
+                ..Default::default()
+            };
+            worker.search(seq, repos.clone(), root.clone(), query);
+        };
+        search(1, "first");
+        search(2, "second");
+        let mut seen = Vec::new();
+        let mut done = false;
+        loop {
+            let wait = if done { 200 } else { 10_000 };
+            let event = worker.evt_rx.recv_timeout(Duration::from_millis(wait));
+            let Ok(event) = event else {
+                break;
+            };
+            match event {
+                WorkerEvent::SearchFound { seq, root, result } => {
+                    assert!(seq == 2 || !done, "an old result after the last one");
+                    if seq == 2 {
+                        assert_eq!(result.unwrap().len(), 1);
+                        seen.push(root);
+                    }
+                }
+                WorkerEvent::SearchDone { seq } => {
+                    assert_eq!((seq, done), (2, false));
+                    done = true;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(done);
+        seen.sort();
+        let mut expected = repos.clone();
+        expected.push(root);
+        expected.sort();
+        assert_eq!(seen, expected);
     }
 
     #[test]

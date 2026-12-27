@@ -11,6 +11,7 @@ pub mod modals;
 pub mod palette;
 pub mod panes;
 pub mod search_highlight;
+pub mod search_view;
 pub mod sidebar;
 pub mod term_text;
 pub mod text_edits;
@@ -39,6 +40,7 @@ use crate::ui::agent_view::AgentTabState;
 use crate::ui::change_marks::{ChangeMark, change_marks};
 use crate::ui::image_view::ImageTabState;
 use crate::ui::palette::PaletteState;
+use crate::ui::search_view::{FoundHit, SearchTabState};
 use crate::worker::{EditorSeed, GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
@@ -77,6 +79,15 @@ pub enum UiCommand {
     },
     /// In the file on the focused side.
     GoToLine(usize),
+    /// The query of the search tab, as it is now.
+    RunSearch,
+    OpenHit {
+        hit: FoundHit,
+        /// On the side of the list, instead of across from it.
+        beside: bool,
+    },
+    /// The next result no longer takes the place of this tab.
+    KeepTab(u64),
     AgentInterrupt(String),
     /// Starts or stops dictating into this agent.
     ToggleDictation(String),
@@ -586,6 +597,9 @@ pub struct OpenTab {
     pub doc: Option<DiffDocument>,
     pub image: Option<ImageTabState>,
     pub agent: Option<AgentTabState>,
+    pub search: Option<SearchTabState>,
+    /// Opened from a list of results; the next result takes its place.
+    pub passing: bool,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
     /// Nothing to show yet, as opposed to refreshing what is on screen.
@@ -629,7 +643,7 @@ pub struct OpenTab {
 
 impl OpenTab {
     pub fn is_file_tab(&self) -> bool {
-        self.agent.is_none()
+        self.agent.is_none() && self.search.is_none()
     }
 
     pub fn new_loading(
@@ -665,6 +679,8 @@ impl OpenTab {
             doc: None,
             image: None,
             agent: None,
+            search: None,
+            passing: false,
             left_highlighted: Vec::new(),
             right_highlighted: Vec::new(),
             loading: true,

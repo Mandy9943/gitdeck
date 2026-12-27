@@ -11,7 +11,7 @@ use crate::theme;
 use crate::ui::change_marks::{ChangeMark, MarkKind, next_change};
 use crate::ui::search_highlight;
 use crate::ui::text_edits::{self, Edit, Indent};
-use crate::ui::{EditorBuffer, OpenTab, UiCommand};
+use crate::ui::{EditorBuffer, OpenTab, TabMode, UiCommand};
 
 pub fn editor_id(tab_id: u64) -> Id {
     Id::unique(("editor", tab_id))
@@ -39,6 +39,14 @@ fn put_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
 fn selection(state: &TextEditState) -> Option<Range<usize>> {
     let range = state.cursor.char_range()?.as_sorted_char_range();
     Some(usize::from(range.start)..usize::from(range.end))
+}
+
+/// What is selected in the editor on screen.
+pub fn selected_text(ctx: &egui::Context, tab: &OpenTab) -> Option<String> {
+    let editor = tab.editor.as_ref().filter(|_| tab.mode == TabMode::Edit)?;
+    let selected = selection(&TextEditState::load(ctx, editor_id(tab.id))?)?;
+    let text = editor.text.chars();
+    Some(text.skip(selected.start).take(selected.len()).collect())
 }
 
 /// Changes the text as one step to undo, apart from what was typed right before.
@@ -399,7 +407,6 @@ mod tests {
     use super::*;
     use crate::git::DiffSource;
     use crate::ui::MARKS_DELAY;
-    use crate::ui::TabMode;
     use crate::worker::EditorSeed;
 
     fn file_tab() -> OpenTab {

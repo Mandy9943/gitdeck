@@ -245,6 +245,16 @@ impl GitDeckApp {
                 WorkerEvent::FilesListed { seq, files, errors } => {
                     self.files_listed(seq, files, errors);
                 }
+                WorkerEvent::SearchFound { seq, root, result } => {
+                    if let Some(search) = self.search_tab().and_then(|t| t.search.as_mut()) {
+                        search.add(seq, root, result);
+                    }
+                }
+                WorkerEvent::SearchDone { seq } => {
+                    if let Some(search) = self.search_tab().and_then(|t| t.search.as_mut()) {
+                        search.finish(seq);
+                    }
+                }
                 WorkerEvent::OpenFileFinished(Ok(())) => {}
                 WorkerEvent::OpenFileFinished(Err(err)) => {
                     self.push_toast("Could not open file".to_owned(), Some(err), true);

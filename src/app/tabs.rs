@@ -1,5 +1,14 @@
 use super::*;
 
+/// Where a file opens when it has no tab yet.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NewTab {
+    Default,
+    On(Side),
+    /// In place of the last result.
+    Passing(Side),
+}
+
 impl GitDeckApp {
     /// Marks the tabs that show files on disk; each reloads once it is on screen.
     pub(super) fn refresh_open_working_tabs(&mut self, only_repo: Option<&Path>) {
@@ -58,6 +67,9 @@ impl GitDeckApp {
         for id in ids {
             self.panes.remove(&mut self.tabs, *id);
         }
+        if self.search_tab().is_none() {
+            self.stop_search();
+        }
     }
 
     pub(super) fn focused_idx(&self) -> Option<usize> {
@@ -69,7 +81,7 @@ impl GitDeckApp {
         self.panes.show(&mut self.tabs, id);
     }
 
-    /// `side` is for a new tab; one already open stays where it is.
+    /// `place` is for a new tab; one already open stays where it is.
     pub(super) fn open_or_focus_tab(
         &mut self,
         repo_root: PathBuf,
@@ -77,7 +89,7 @@ impl GitDeckApp {
         source: DiffSource,
         force_large: bool,
         start_in_edit: bool,
-        side: Option<Side>,
+        place: NewTab,
     ) {
         let existing = self
             .tabs
@@ -87,6 +99,7 @@ impl GitDeckApp {
         if !force_large && let Some(idx) = existing {
             self.show_tab(self.tabs[idx].id);
             let tab = &mut self.tabs[idx];
+            tab.passing &= matches!(place, NewTab::Passing(_));
             if start_in_edit && tab.editor.is_some() {
                 tab.mode = TabMode::Edit;
             }
@@ -119,7 +132,15 @@ impl GitDeckApp {
         self.next_tab_id += 1;
         let mut tab = OpenTab::new_loading(tab_id, repo_root, repo_name, source, start_in_edit);
         tab.force_large = force_large;
-        tab.side = side.unwrap_or(tab.side);
+        match place {
+            NewTab::Passing(side) => {
+                tab.side = side;
+                self.panes.show_passing(&mut self.tabs, tab);
+                return;
+            }
+            NewTab::On(side) => tab.side = side,
+            NewTab::Default => {}
+        }
         self.tabs.push(tab);
         self.show_tab(tab_id);
     }
