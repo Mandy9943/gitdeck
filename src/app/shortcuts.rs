@@ -1,6 +1,7 @@
 use egui::{Event, Key, Modifiers};
 
 use super::*;
+use crate::ui::editor_view;
 
 const CTRL_SHIFT: Modifiers = Modifiers {
     shift: true,
@@ -178,7 +179,11 @@ impl GitDeckApp {
             && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
-            tab.step_hunk(alt_down);
+            match tab.mode {
+                TabMode::Edit => editor_view::step_change(ctx, tab, alt_down),
+                TabMode::Diff => tab.step_hunk(alt_down),
+                TabMode::Preview => {}
+            }
         }
     }
 }

@@ -22,6 +22,8 @@ pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF2);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x86, 0x94, 0x8C);
 
 pub const STATUS_MODIFIED: Color32 = Color32::from_rgb(0xE2, 0xC0, 0x8D);
+/// Changed lines in the editor; the amber of the file lists reads as a warning there.
+pub const MARK_MODIFIED: Color32 = Color32::from_rgb(0x5B, 0xA8, 0xF5);
 pub const STATUS_ADDED: Color32 = Color32::from_rgb(0x7E, 0xE7, 0x87);
 pub const STATUS_UNTRACKED: Color32 = Color32::from_rgb(0x6F, 0xD3, 0xE8);
 pub const STATUS_DELETED: Color32 = Color32::from_rgb(0xF0, 0x85, 0x7A);

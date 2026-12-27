@@ -1,5 +1,6 @@
 pub mod agent_term;
 pub mod agent_view;
+pub mod change_marks;
 pub mod containers;
 pub mod diff_view;
 pub mod editor_view;
@@ -20,7 +21,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, Galley, RichText, Ui};
 
@@ -33,6 +34,7 @@ use crate::git::{
 use crate::highlight;
 use crate::theme;
 use crate::ui::agent_view::AgentTabState;
+use crate::ui::change_marks::{ChangeMark, change_marks};
 use crate::ui::image_view::ImageTabState;
 use crate::worker::{EditorSeed, GitActionKind, OpenTarget};
 
@@ -363,6 +365,9 @@ impl EditorRenderCache {
     }
 }
 
+/// How long after the last key the change marks are computed again.
+pub const MARKS_DELAY: Duration = Duration::from_millis(200);
+
 pub struct EditorBuffer {
     pub text: String,
     pub saved_text: String,
@@ -373,6 +378,9 @@ pub struct EditorBuffer {
     pub gutter: String,
     /// The version in git it is compared against; None when there is none.
     pub base: Option<String>,
+    pub marks: Vec<ChangeMark>,
+    /// When the text last changed, until its marks are brought up to date.
+    edited_at: Option<Instant>,
     /// Every line of the file ends in `\r\n`. Here they end in `\n`, and saving puts it
     /// back: what is drawn has no `\r`, and the cursor counts what is drawn.
     windows_lines: bool,
@@ -403,6 +411,8 @@ impl EditorBuffer {
             line_count: 1,
             revision: 0,
             gutter: String::new(),
+            marks: Vec::new(),
+            edited_at: None,
             base,
             windows_lines,
             queued_keys: Vec::new(),
@@ -414,6 +424,7 @@ impl EditorBuffer {
             },
         };
         buf.rebuild_gutter();
+        buf.refresh_marks();
         buf
     }
 
@@ -422,8 +433,12 @@ impl EditorBuffer {
     pub fn reload(&mut self, seed: EditorSeed) {
         let fresh = Self::load(seed);
         let same = self.text == fresh.text && self.windows_lines == fresh.windows_lines;
-        if self.dirty || same {
+        if same {
             self.base = fresh.base;
+            self.marks = fresh.marks;
+        } else if self.dirty {
+            self.base = fresh.base;
+            self.edited_at = Some(Instant::now());
         } else {
             let revision = self.revision + 1;
             *self = Self { revision, ..fresh };
@@ -453,7 +468,26 @@ impl EditorBuffer {
     pub fn edited(&mut self) {
         self.revision += 1;
         self.dirty = self.text != self.saved_text;
+        self.edited_at = Some(Instant::now());
         self.rebuild_gutter();
+    }
+
+    fn refresh_marks(&mut self) {
+        self.edited_at = None;
+        self.marks = match &self.base {
+            Some(base) => change_marks(base, &self.text),
+            None => Vec::new(),
+        };
+    }
+
+    /// Brings the marks up to date once the typing stops. Returns how long is left.
+    pub fn marks_due(&mut self) -> Option<Duration> {
+        let left = MARKS_DELAY.saturating_sub(self.edited_at?.elapsed());
+        if left.is_zero() {
+            self.refresh_marks();
+            return None;
+        }
+        Some(left)
     }
 
     pub fn revert(&mut self) {

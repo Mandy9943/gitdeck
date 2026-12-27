@@ -3,11 +3,12 @@ use std::ops::Range;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    CornerRadius, Event, FontId, Frame, Id, Key, Label, Margin, RichText, ScrollArea, TextBuffer,
-    TextEdit, Ui,
+    CornerRadius, Event, FontId, Frame, Id, Key, Label, Margin, Modifiers, Rangef, Rect, RichText,
+    ScrollArea, Shape, Stroke, TextBuffer, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::theme;
+use crate::ui::change_marks::{ChangeMark, MarkKind, next_change};
 use crate::ui::search_highlight;
 use crate::ui::text_edits::{self, Edit, Indent};
 use crate::ui::{EditorBuffer, OpenTab, UiCommand};
@@ -165,6 +166,58 @@ fn is_typing(event: &Event) -> bool {
     )
 }
 
+/// Alt+Down and Alt+Up. The key is taken, or the text field would also move the cursor.
+pub fn step_change(ctx: &egui::Context, tab: &mut OpenTab, forward: bool) {
+    let key = if forward {
+        Key::ArrowDown
+    } else {
+        Key::ArrowUp
+    };
+    ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key));
+    let Some(editor) = &tab.editor else {
+        return;
+    };
+    let cursor = TextEditState::load(ctx, editor_id(tab.id))
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0, |range| usize::from(range.primary.index));
+    let before = editor.text.chars().take(cursor);
+    let line = before.filter(|&c| c == '\n').count();
+    if let Some(line) = next_change(&editor.marks, line, editor.line_count - 1, forward) {
+        tab.go_to_line(line + 1);
+    }
+}
+
+/// `numbers` is where the line numbers were drawn, one row per line.
+fn paint_marks(ui: &Ui, numbers: Rect, line_count: usize, marks: &[ChangeMark]) {
+    let row_height = numbers.height() / line_count as f32;
+    let y = |line: usize| numbers.top() + line as f32 * row_height;
+    let visible = ui.clip_rect().y_range().expand(row_height);
+    let left = numbers.right() + 4.0;
+    let shown = marks
+        .iter()
+        .filter(|m| Rangef::new(y(m.lines.start), y(m.lines.end)).intersects(visible));
+    for mark in shown {
+        let color = match mark.kind {
+            MarkKind::Added => theme::STATUS_ADDED,
+            MarkKind::Modified => theme::MARK_MODIFIED,
+            MarkKind::Removed => {
+                let cut = pos2(left, y(mark.lines.start));
+                let corners = vec![
+                    cut - vec2(0.0, 4.0),
+                    cut + vec2(5.0, 0.0),
+                    cut + vec2(0.0, 4.0),
+                ];
+                let shape = Shape::convex_polygon(corners, theme::STATUS_ERROR, Stroke::NONE);
+                ui.painter().add(shape);
+                continue;
+            }
+        };
+        let rows = y(mark.lines.start)..=y(mark.lines.end);
+        let strip = Rect::from_x_y_ranges(left..=left + 3.0, rows);
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, color);
+    }
+}
+
 pub fn show_editor_view(
     ui: &mut Ui,
     tab_idx: usize,
@@ -191,6 +244,10 @@ pub fn show_editor_view(
 
     let goto = tab.goto_line.take();
     let edited = take_editor_keys(ui.ctx(), editor_id(tab.id), editor, &file_path);
+
+    if let Some(left) = editor.marks_due() {
+        ui.ctx().request_repaint_after(left);
+    }
 
     // Action bar inside editor mode
     Frame::NONE
@@ -271,7 +328,7 @@ pub fn show_editor_view(
                             .corner_radius(CornerRadius::ZERO)
                             .inner_margin(Margin::symmetric(8, 2))
                             .show(ui, |ui| {
-                                ui.add(
+                                let numbers = ui.add(
                                     Label::new(
                                         RichText::new(&editor.gutter)
                                             .font(FontId::monospace(font_size))
@@ -279,6 +336,7 @@ pub fn show_editor_view(
                                     )
                                     .selectable(false),
                                 );
+                                paint_marks(ui, numbers.rect, editor.line_count, &editor.marks);
                             });
 
                         let avail_w = ui.available_width().max(200.0);
@@ -336,11 +394,13 @@ pub fn show_editor_view(
 mod tests {
     use std::path::PathBuf;
 
-    use egui::{Context, Modifiers, RawInput};
+    use egui::{Context, RawInput};
 
     use super::*;
     use crate::git::DiffSource;
+    use crate::ui::MARKS_DELAY;
     use crate::ui::TabMode;
+    use crate::worker::EditorSeed;
 
     fn file_tab() -> OpenTab {
         let source = DiffSource::WorkingFile {
@@ -404,6 +464,45 @@ mod tests {
         assert_eq!(text(&tab), "a\n// xb");
         draw_with(&ctx, &mut tab, undo());
         assert_eq!(text(&tab), "a\nxb");
+    }
+
+    #[test]
+    fn changes_are_marked_and_reached_from_the_keyboard() {
+        let ctx = Context::default();
+        let mut tab = file_tab();
+        tab.loading = false;
+        tab.editor = Some(EditorBuffer::load(EditorSeed {
+            text: "a\nb\nc\nd".to_owned(),
+            base: Some("a\nc\nd".to_owned()),
+            highlighter: Default::default(),
+        }));
+        tab.go_to_line(1);
+        draw(&ctx, &mut tab);
+        let marked = |tab: &OpenTab| -> Vec<(usize, usize)> {
+            let marks = tab.editor.as_ref().unwrap().marks.iter();
+            marks.map(|m| (m.lines.start, m.lines.end)).collect()
+        };
+        assert_eq!(marked(&tab), [(1, 2)]);
+
+        let mut output = ctx.run_ui(
+            RawInput {
+                events: vec![press(Key::ArrowDown, Modifiers::ALT)],
+                ..Default::default()
+            },
+            |ui| {
+                step_change(ui.ctx(), &mut tab, true);
+                show_editor_view(ui, 0, &mut tab, 13.0, &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        draw_with(&ctx, &mut tab, vec![Event::Text("x".to_owned())]);
+        assert_eq!(text(&tab), "a\nxb\nc\nd");
+
+        tab.editor.as_mut().unwrap().text.push('!');
+        tab.editor.as_mut().unwrap().edited();
+        std::thread::sleep(MARKS_DELAY);
+        draw(&ctx, &mut tab);
+        assert_eq!(marked(&tab), [(1, 2), (3, 4)]);
     }
 
     #[test]
