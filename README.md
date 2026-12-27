@@ -12,9 +12,10 @@ Ultra-lightweight native Rust desktop application (`eframe` / `egui` + `glow`) f
 - **Commit History Graph**: Topological commit graph with colored branch swimlanes, merge curves, branch/tag pills, `All` branches toggle, search filter, pagination (`+200`), and expandable commit file lists.
 - **Side-by-Side & Inline Diff Viewer**: Virtualized rendering, syntax highlighting (`two-face` / `syntect`), intra-line word highlights (`similar`), diagonal-hatched empty spacers, hunk jumping, and `Ctrl+F` search. Guards against binary files and >2 MB files (`Load anyway` option).
 - **Markdown Preview**: `.md` files get a `Preview` mode next to `Split` / `Inline` / `Edit` that renders headings, lists, task lists, tables, quotes, syntax-highlighted code blocks and images from local relative paths. Markdown files open in Preview by default (editing still opens the editor). It follows unsaved edits live; remote images are not fetched.
-- **Quick File Editor**: Switch working-tree files seamlessly between `Diff` and `Edit` modes with line numbers, cached syntax highlighting, `Ctrl+S` save, and automatic status/diff refresh. Saving asks first if another program changed the file since you started editing, and closing the window asks about unsaved edits.
+- **Quick File Editor**: Switch working-tree files seamlessly between `Diff` and `Edit` modes with line numbers, syntax highlighting (big files are colored in the background), `Ctrl+S` save, and automatic status/diff refresh. `Tab` and `Shift+Tab` indent the selected lines, `Enter` keeps the indentation, `Ctrl+/` comments, and `Ctrl+F` finds and replaces. A bar next to the line numbers marks what changed since the last commit, and `Alt+Down/Up` goes from one change to the next. Saving asks first if another program changed the file since you started editing, and closing the window asks about unsaved edits.
 - **Workspace Explorer (opt-in)**: The folder button next to `REPOSITORIES` shows a `WORKSPACE` tree of the whole opened folder, including files and folders that belong to no repository (repository folders are tagged `repo`). A file inside a repository opens through that repository (diff, stage, discard); any other file opens as a plain editable file.
 - **File Tree (opt-in)**: A folder button on each repository card reveals a lazy-loaded `FILES` tree of the whole working tree, including git-ignored files such as `.env`. Click any file to edit it, or create a new one from `new file` / a folder's context menu. Hidden by default.
+- **Open by Name and Search Everywhere**: `Ctrl+P` opens any file of the workspace from a few letters of its name or path; end it with `:42` to land on that line. `Ctrl+Shift+F` searches text in every enabled repository, new files included and ignored ones left out, with match case, whole word and regular expression; it stops at 2,000 lines. A result opens on the other side, and the next one takes its place unless you edit it, move it or double-click its title. `F4` and `Shift+F4` walk the results without going back to the list.
 - **Two Tab Groups**: Files open on the left and agents and terminals on the right, side by side; drag the divider to resize, or move any tab to the other side (`Ctrl+Shift+M` or right-click). With tabs on one side only, or in a narrow window, one group takes the whole width. The shortcuts for tabs, sides, agents, the sidebar, new terminals and dictation also work while a terminal has the keyboard.
 - **Herdr Agents**: When [Herdr](https://herdr.dev) (`hc`) is running, a panel at the top of the sidebar lists every coding agent with its live state (needs you / working / done / idle) and what it asks for, those that need you first; repository cards show how many work there. The tab of an agent carries a dot with its state. When an agent needs you or finishes while GitDeck is not in front, a desktop notice says so, and clicking it opens that agent; the bell next to `AGENTS` turns the notices off. An agent opens in a tab as a real terminal (keys, menus and slash commands work as in Herdr); `+` on a card launches a new agent there. An agent started by an agent you have open (`hc run`) opens in a tab next to it, on the same side, on its own, without the Herdr window. Without Herdr, GitDeck works as before. See [docs/herdr-integration.md](docs/herdr-integration.md).
 - **Voice Dictation**: `🎤 Dictate` on an agent tab (or `Ctrl+Shift+Space`) types what you say into the agent's prompt, phrase by phrase as you speak, and never presses Enter. Speech is transcribed on this computer with NVIDIA's Parakeet TDT 0.6B v3 (via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)); nothing you say leaves it. The model (~490 MB download, ~640 MB on disk) is fetched once, after you confirm, into `~/.local/share/gitdeck/models/`. It runs in a separate `gitdeck --dictate` process that exits 60 s after you stop, so GitDeck holds no model memory while you are not dictating. Dictation stops when its agent is no longer on screen. Corrections for words the model misspells go in `dictation_replacements` in `~/.config/gitdeck/state.json`; it can be edited while GitDeck is open and applies from the next dictation.
@@ -52,6 +53,9 @@ cargo test
 | Shortcut | Action |
 |---|---|
 | `Ctrl+R` | Refresh all enabled repositories |
+| `Ctrl+P` | Open a file by name (`name:42` goes to a line; `Ctrl+Enter` opens it on the other side) |
+| `Ctrl+Shift+F` | Search text in the whole workspace |
+| `F4` / `Shift+F4` | Open the next / previous search result |
 | `Ctrl+W` | Close active tab |
 | `Ctrl+Shift+W` | Close all tabs on this side |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab on this side |
@@ -64,6 +68,9 @@ cargo test
 | `Ctrl+Shift+T` | New terminal in the active repository |
 | `Ctrl+Shift+Space` | Start or stop dictating to the agent on screen |
 | `Ctrl+S` | Save active quick-edit buffer |
-| `Ctrl+F` | Toggle find bar in active diff |
-| `Alt+Down` / `Alt+Up` | Jump to next / previous diff hunk |
+| `Ctrl+F` | Find in the file, and replace while editing |
+| `Ctrl+G` | Go to a line of the file |
+| `Alt+Down` / `Alt+Up` | Jump to next / previous change, in the diff or while editing |
+| `Tab` / `Shift+Tab` | Indent / unindent the selected lines |
+| `Ctrl+/` | Comment or uncomment the selected lines |
 | `Ctrl+Enter` | Commit staged changes (in commit box) |

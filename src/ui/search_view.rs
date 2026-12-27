@@ -185,6 +185,7 @@ impl SearchTabState {
         let found = match self.total {
             0 if self.running => return "Searching…".to_owned(),
             0 if self.outdated || self.seq == NO_SEARCH => return String::new(),
+            0 if !self.errors.is_empty() => return String::new(),
             0 => "No results".to_owned(),
             total if self.truncated => format!("The first {total} lines, in"),
             total => format!("{total} in"),
