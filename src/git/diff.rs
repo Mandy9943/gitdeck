@@ -21,6 +21,8 @@ pub struct LoadedDiff {
     pub left_raw: String,
     pub right_raw: String,
     pub editor_seed: Option<String>,
+    /// What git has of a working file; None when it is new, outside a repo or not text.
+    pub base: Option<String>,
     /// Raw (before, after) bytes when the file is an image to preview.
     pub image_bytes: Option<(Vec<u8>, Vec<u8>)>,
 }
@@ -171,19 +173,21 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
                 left_raw: String::new(),
                 right_raw: String::new(),
                 editor_seed: None,
+                base: None,
                 image_bytes: None,
             });
         }
     }
 
+    let mut in_git = false;
     let (left_bytes, right_bytes) = match &source {
         DiffSource::Unstaged { path } | DiffSource::WorkingFile { path } => {
             let left = match read_git_object_optional(repo, &format!(":0:{path}"))? {
-                Some(b) => b,
-                None => {
-                    read_git_object_optional(repo, &format!("HEAD:{path}"))?.unwrap_or_default()
-                }
+                Some(b) => Some(b),
+                None => read_git_object_optional(repo, &format!("HEAD:{path}"))?,
             };
+            in_git = left.is_some();
+            let left = left.unwrap_or_default();
             let right = read_working_file_optional(repo, path)?;
             (left, right)
         }
@@ -225,7 +229,8 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
     let is_binary = is_image || is_binary_bytes(&left_bytes) || is_binary_bytes(&right_bytes);
     let is_too_large = !force_large && (file_size_bytes as usize > auto_load_limit);
     let right_is_utf8 = std::str::from_utf8(&right_bytes).is_ok();
-    let is_valid_utf8 = std::str::from_utf8(&left_bytes).is_ok() && right_is_utf8;
+    let left_is_utf8 = std::str::from_utf8(&left_bytes).is_ok();
+    let is_valid_utf8 = left_is_utf8 && right_is_utf8;
 
     if is_binary || is_too_large {
         return Ok(LoadedDiff {
@@ -250,6 +255,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
             left_raw: String::new(),
             right_raw: String::new(),
             editor_seed: None,
+            base: None,
             image_bytes: (is_image && !is_too_large).then_some((left_bytes, right_bytes)),
         });
     }
@@ -261,6 +267,8 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
     } else {
         None
     };
+
+    let base = (in_git && left_is_utf8).then(|| left.clone());
 
     let doc = build_diff_document(
         title,
@@ -279,6 +287,7 @@ pub fn load_diff(repo: &Path, source: DiffSource, force_large: bool) -> Result<L
         left_raw: left,
         right_raw: right,
         editor_seed,
+        base,
         image_bytes: None,
     })
 }
@@ -701,6 +710,7 @@ mod tests {
         .unwrap();
         assert_eq!(unstaged.doc.additions, 1);
         assert_eq!(unstaged.doc.deletions, 0);
+        assert_eq!(unstaged.base.as_deref(), Some(""), "what is staged");
 
         // 2) Staged rename diffs against HEAD:orig_path
         fs::write(repo.join("old.txt"), "hello world\n").unwrap();
@@ -741,6 +751,18 @@ mod tests {
         .unwrap();
         assert!(big_res.doc.is_too_large);
         assert!(big_res.editor_seed.is_none());
+
+        fs::write(repo.join("new.txt"), "new\n").unwrap();
+        for source in [
+            DiffSource::Untracked {
+                path: "new.txt".into(),
+            },
+            DiffSource::WorkingFile {
+                path: "new.txt".into(),
+            },
+        ] {
+            assert_eq!(load_diff(&repo, source, false).unwrap().base, None);
+        }
 
         // 4) Non-UTF-8 Latin-1 file marks is_valid_utf8=false and forbids editor_seed
         let latin1_res = load_diff(

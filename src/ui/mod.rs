@@ -32,7 +32,7 @@ use crate::highlight;
 use crate::theme;
 use crate::ui::agent_view::AgentTabState;
 use crate::ui::image_view::ImageTabState;
-use crate::worker::{GitActionKind, OpenTarget};
+use crate::worker::{EditorSeed, GitActionKind, OpenTarget};
 
 pub fn section_label(text: impl Into<String>) -> RichText {
     RichText::new(text)
@@ -367,26 +367,53 @@ pub struct EditorBuffer {
     pub dirty: bool,
     pub line_count: usize,
     pub gutter: String,
+    /// The version in git it is compared against; None when there is none.
+    pub base: Option<String>,
     pub cache: EditorRenderCache,
 }
 
 impl EditorBuffer {
-    pub fn from_text(text: String) -> Self {
+    pub fn load(seed: EditorSeed) -> Self {
+        let EditorSeed {
+            text,
+            base,
+            highlighter,
+        } = seed;
         let mut buf = Self {
             saved_text: text.clone(),
             text,
             dirty: false,
             line_count: 1,
             gutter: String::new(),
+            base,
             cache: EditorRenderCache {
                 cached_hash: 0,
                 cached_font_bits: 0,
                 cached_galley: None,
-                highlighter: Default::default(),
+                highlighter,
             },
         };
         buf.rebuild_gutter();
         buf
+    }
+
+    /// Takes the file as it is on disk now. Unsaved edits stay, and so does what is on
+    /// screen when the text is the same: drawing a big file again freezes the window.
+    pub fn reload(&mut self, seed: EditorSeed) {
+        if self.dirty || self.text == seed.text {
+            self.base = seed.base;
+        } else {
+            *self = Self::load(seed);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_text(text: String) -> Self {
+        Self::load(EditorSeed {
+            text,
+            base: None,
+            highlighter: Default::default(),
+        })
     }
 
     pub fn revert(&mut self) {
@@ -843,5 +870,38 @@ mod row_tests {
         editor.dirty = true;
         tab.editor = Some(editor);
         assert!(!tab.wants_load());
+    }
+
+    #[test]
+    fn reloading_the_same_text_keeps_the_editor() {
+        let seed = |text: &str, base: &str| EditorSeed {
+            text: text.into(),
+            base: Some(base.into()),
+            highlighter: Default::default(),
+        };
+        let mut editor = EditorBuffer::load(seed("a\nb", "a"));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            editor.cache.layout_cached(ui, "a.rs", "a\nb", 13.0);
+        });
+        output.textures_delta.clear();
+
+        editor.reload(seed("a\nb", "staged"));
+        assert!(editor.cache.cached_galley.is_some());
+        assert_eq!(editor.base.as_deref(), Some("staged"));
+
+        editor.text = "mine".into();
+        editor.dirty = true;
+        editor.reload(seed("an agent wrote this", "staged again"));
+        assert_eq!((editor.text.as_str(), editor.dirty), ("mine", true));
+        assert_eq!(editor.saved_text, "a\nb", "saving has to notice it");
+        assert_eq!(editor.base.as_deref(), Some("staged again"));
+
+        editor.revert();
+        editor.reload(seed("one\ntwo\nthree", "staged"));
+        assert_eq!(editor.text, "one\ntwo\nthree");
+        assert_eq!(editor.saved_text, editor.text);
+        assert_eq!(editor.line_count, 3);
+        assert!(editor.cache.cached_galley.is_none());
     }
 }

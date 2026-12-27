@@ -18,7 +18,7 @@ use crate::git::{
     RepoOperation, RepoStatus, actions, diff, discovery, log, resolve_git_dir, resolve_repo_path,
     status, worktree,
 };
-use crate::highlight;
+use crate::highlight::{self, EditorHighlighter};
 use gitdeck::media::{self, ImagePreview};
 
 const WORKER_THREADS: usize = 4;
@@ -118,12 +118,20 @@ pub enum OpenTarget {
     DefaultApp,
 }
 
+/// What an editor opens with, already colored: on a big file that takes long.
+#[derive(Debug)]
+pub struct EditorSeed {
+    pub text: String,
+    pub base: Option<String>,
+    pub highlighter: EditorHighlighter,
+}
+
 #[derive(Debug)]
 pub struct DiffPayload {
     pub doc: DiffDocument,
     pub left_highlighted: Vec<Vec<(Color32, String)>>,
     pub right_highlighted: Vec<Vec<(Color32, String)>>,
-    pub editor_seed: Option<String>,
+    pub editor_seed: Option<EditorSeed>,
     pub image: Option<Box<ImagePreview>>,
     /// Text to render in the Markdown preview: the newer side of the file.
     pub preview_text: Option<String>,
@@ -224,7 +232,7 @@ pub enum WorkerEvent {
         generation: u64,
         tab_id: u64,
         load_id: u64,
-        result: Result<DiffPayload, String>,
+        result: Result<Box<DiffPayload>, String>,
     },
     BranchesLoaded {
         generation: u64,
@@ -403,25 +411,27 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
                     && !loaded.doc.is_binary
                     && !loaded.doc.is_too_large)
                     .then(|| loaded.right_raw.clone());
-                let (left_highlighted, right_highlighted) =
-                    if !loaded.doc.is_binary && !loaded.doc.is_too_large {
-                        (
-                            highlight::highlight_lines(&loaded.doc.file_path, &loaded.left_raw),
-                            highlight::highlight_lines(&loaded.doc.file_path, &loaded.right_raw),
-                        )
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                DiffPayload {
+                let path = &loaded.doc.file_path;
+                let (left_highlighted, right) = if !loaded.doc.is_binary && !loaded.doc.is_too_large
+                {
+                    color_both_sides(path, &loaded.left_raw, &loaded.right_raw)
+                } else {
+                    Default::default()
+                };
+                Box::new(DiffPayload {
                     doc: loaded.doc,
                     left_highlighted,
-                    right_highlighted,
-                    editor_seed: loaded.editor_seed,
+                    right_highlighted: right.colored_lines(),
+                    editor_seed: loaded.editor_seed.map(|text| EditorSeed {
+                        text,
+                        base: loaded.base,
+                        highlighter: right,
+                    }),
                     image: loaded
                         .image_bytes
                         .map(|(before, after)| Box::new(media::decode_preview(&before, &after))),
                     preview_text,
-                }
+                })
             });
             WorkerEvent::DiffLoaded {
                 generation,
@@ -529,6 +539,23 @@ fn execute_request(req: WorkerRequest) -> WorkerEvent {
 }
 
 /// Fetches a few repositories at a time, so many of them do not open as many connections.
+/// Each side of a big file takes about a second, so an unchanged one is colored once.
+fn color_both_sides(
+    path: &str,
+    left: &str,
+    right: &str,
+) -> (Vec<Vec<(Color32, String)>>, EditorHighlighter) {
+    if left == right {
+        let right = EditorHighlighter::for_text(path, right);
+        return (right.colored_lines(), right);
+    }
+    thread::scope(|scope| {
+        let left = scope.spawn(|| highlight::highlight_lines(path, left));
+        let right = EditorHighlighter::for_text(path, right);
+        (left.join().expect("coloring panicked"), right)
+    })
+}
+
 fn fetch_all(repo_roots: Vec<PathBuf>) -> Vec<(PathBuf, Result<String, String>)> {
     let queue = Mutex::new(repo_roots.into_iter());
     let results = Mutex::new(Vec::new());

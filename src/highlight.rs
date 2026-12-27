@@ -1,6 +1,5 @@
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId};
@@ -73,25 +72,7 @@ fn find_syntax<'a>(ss: &'a SyntaxSet, path: &str) -> &'a SyntaxReference {
 }
 
 pub fn highlight_lines(path: &str, text: &str) -> Vec<Vec<(Color32, String)>> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let hl = get_highlighter();
-    let highlighter = SyntectHighlighter::new(&hl.theme);
-    let mut state = LineState::at_start(hl, &highlighter, path);
-    text.split('\n')
-        .map(|raw_line| {
-            let mut rest = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            highlight_line(&highlighter, &hl.syntax_set, &mut state, rest)
-                .into_iter()
-                .map(|(color, len)| {
-                    let (token, after) = rest.split_at(len);
-                    rest = after;
-                    (color, token.to_owned())
-                })
-                .collect()
-        })
-        .collect()
+    EditorHighlighter::for_text(path, text).colored_lines()
 }
 
 pub fn build_diff_line_job(
@@ -208,7 +189,7 @@ pub fn build_diff_line_job(
     job
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LineState {
     parse: ParseState,
     highlight: HighlightState,
@@ -223,21 +204,47 @@ impl LineState {
     }
 }
 
+#[derive(Debug)]
 struct EditorLine {
     text: String,
     /// The state the line starts in; consecutive lines often share it.
-    start: Rc<LineState>,
+    start: Arc<LineState>,
     /// Color and byte length of each token.
     tokens: Vec<(Color32, usize)>,
 }
 
 /// Colors the text of an editor, and after an edit only the lines the edit affects.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct EditorHighlighter {
     lines: Vec<EditorLine>,
 }
 
 impl EditorHighlighter {
+    pub fn for_text(path: &str, text: &str) -> Self {
+        let mut highlighter = Self::default();
+        if !text.is_empty() {
+            highlighter.update(path, text);
+        }
+        highlighter
+    }
+
+    pub fn colored_lines(&self) -> Vec<Vec<(Color32, String)>> {
+        self.lines
+            .iter()
+            .map(|line| {
+                let mut rest = line.text.as_str();
+                line.tokens
+                    .iter()
+                    .map(|&(color, len)| {
+                        let (token, after) = rest.split_at(len);
+                        rest = after;
+                        (color, token.to_owned())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     pub fn layout_job(&mut self, path: &str, text: &str, font_size: f32) -> LayoutJob {
         self.update(path, text);
 
@@ -288,8 +295,8 @@ impl EditorHighlighter {
 
         let mut old = self.lines.split_off(first);
         let mut state = match old.first() {
-            Some(line) => Rc::clone(&line.start),
-            None => Rc::new(LineState::at_start(hl, &highlighter, path)),
+            Some(line) => Arc::clone(&line.start),
+            None => Arc::new(LineState::at_start(hl, &highlighter, path)),
         };
         for (i, line) in new.iter().enumerate().skip(first) {
             if i >= tail_start {
@@ -302,9 +309,9 @@ impl EditorHighlighter {
             let mut next = LineState::clone(&state);
             let tokens = highlight_line(&highlighter, &hl.syntax_set, &mut next, line);
             let next = if next == *state {
-                Rc::clone(&state)
+                Arc::clone(&state)
             } else {
-                Rc::new(next)
+                Arc::new(next)
             };
             self.lines.push(EditorLine {
                 text: (*line).to_owned(),
@@ -368,6 +375,17 @@ mod tests {
                 "colored differently after editing to {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_text_colored_ahead_needs_no_more_work() {
+        let text = "let a = 1;\nlet b = 2;";
+        let mut ahead = EditorHighlighter::for_text("a.rs", text);
+        let colored = ahead.lines[1].text.as_ptr();
+        let job = ahead.layout_job("a.rs", text, 13.0);
+        assert!(job == EditorHighlighter::default().layout_job("a.rs", text, 13.0));
+        assert_eq!(ahead.lines[1].text.as_ptr(), colored);
+        assert_eq!(ahead.colored_lines(), highlight_lines("a.rs", text));
     }
 
     #[test]

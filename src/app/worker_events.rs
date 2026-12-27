@@ -117,10 +117,9 @@ impl GitDeckApp {
                                 tab.right_highlighted = payload.right_highlighted;
 
                                 if let Some(seed) = payload.editor_seed {
-                                    let should_init_editor =
-                                        tab.editor.as_ref().is_none_or(|e| !e.dirty);
-                                    if should_init_editor {
-                                        tab.editor = Some(EditorBuffer::from_text(seed));
+                                    match tab.editor.as_mut() {
+                                        Some(editor) => editor.reload(seed),
+                                        None => tab.editor = Some(EditorBuffer::load(seed)),
                                     }
                                 } else if !tab.is_dirty() {
                                     tab.editor = None;
