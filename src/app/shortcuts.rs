@@ -172,7 +172,7 @@ impl GitDeckApp {
             && let Some(idx) = self.focused_idx()
             && let Some(tab) = self.tabs.get_mut(idx)
         {
-            tab.search_open = !tab.search_open;
+            diff_view::toggle_search(ctx, tab);
         }
         if (alt_down || alt_up)
             && let Some(idx) = self.focused_idx()

@@ -239,6 +239,21 @@ pub fn unindent(text: &str, selection: Range<usize>, unit: Indent) -> Edit {
     apply(text, selected, &changes)
 }
 
+/// Puts `with` in place of every match, which start at bytes and come in order. Matches
+/// are not searched again, so `with` may contain what was searched.
+pub fn replace_matches(text: &str, matches: &[usize], needle_len: usize, with: &str) -> Edit {
+    let changes: Vec<Change> = matches
+        .iter()
+        .map(|&at| Change {
+            at,
+            remove: needle_len,
+            insert: with.to_owned(),
+        })
+        .collect();
+    let end = matches.last().map_or(0, |at| at + needle_len);
+    apply(text, end..end, &changes)
+}
+
 fn opens_block(before: &str, path: &str) -> Option<char> {
     let last = before.trim_end().chars().last()?;
     match last {
@@ -495,6 +510,18 @@ mod tests {
         );
         assert_eq!(toggle("a.json", "a|"), None);
         assert_eq!(toggle("a.ts", "  |"), None);
+    }
+
+    #[test]
+    fn replacing_changes_only_the_matches() {
+        let replace = |text: &str, matches: &[usize], needle: &str, with: &str| {
+            marked(&replace_matches(text, matches, needle.len(), with))
+        };
+        let text = "Uno uno ñ uno";
+        assert_eq!(replace(text, &[0, 4, 11], "uno", "dos"), "dos dos ñ dos|");
+        assert_eq!(replace(text, &[4], "uno", "ñandú"), "Uno ñandú| ñ uno");
+        assert_eq!(replace("a a", &[0, 2], "a", "aa"), "aa aa|");
+        assert_eq!(replace("a, b", &[1], ", ", ""), "a|b");
     }
 
     #[test]

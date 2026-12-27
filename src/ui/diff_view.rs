@@ -1,9 +1,11 @@
 use std::path::Path;
 
+use egui::text::CCursorRange;
+use egui::text_edit::TextEditState;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Label, Layout, Margin,
-    Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, UiBuilder, pos2,
-    vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Label, Layout,
+    Margin, Modifiers, Painter, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui,
+    UiBuilder, pos2, vec2,
 };
 
 use gitdeck::herdr::model::Terminal;
@@ -22,6 +24,7 @@ use crate::ui::icons::{self, Glyph};
 use crate::ui::image_view;
 use crate::ui::panes::effective_split;
 use crate::ui::search_highlight;
+use crate::ui::text_edits::replace_matches;
 use crate::ui::{
     AgentTabState, OpenTab, RepoUiState, Side, TabMode, TabScope, UiCommand, file_location_menu,
 };
@@ -804,7 +807,11 @@ fn show_tab_actions(
             .on_hover_text("Find in diff (Ctrl+F)")
             .clicked()
         {
-            tab.search_open = !tab.search_open;
+            if tab.search_open {
+                close_search(tab);
+            } else {
+                toggle_search(ui.ctx(), tab);
+            }
         }
 
         let has_hunks = tab.doc.as_ref().is_some_and(|doc| {
@@ -900,24 +907,118 @@ fn show_markdown_preview(ui: &mut Ui, tab: &mut OpenTab, font_size: f32) {
     tab.search_content_h = output.content_size.y;
 }
 
+fn find_id(tab_id: u64) -> Id {
+    Id::unique(("find", tab_id))
+}
+
+fn replace_id(tab_id: u64) -> Id {
+    Id::unique(("replace", tab_id))
+}
+
+/// Opens the find bar, or gives it the keyboard. Closes it when it already had it.
+pub fn toggle_search(ctx: &egui::Context, tab: &mut OpenTab) {
+    let fields = [find_id(tab.id), replace_id(tab.id)];
+    if tab.search_open && ctx.memory(|m| fields.iter().any(|id| m.has_focus(*id))) {
+        close_search(tab);
+    } else {
+        tab.search_open = true;
+        tab.search_focus = true;
+    }
+}
+
+fn close_search(tab: &mut OpenTab) {
+    tab.search_open = false;
+    // Gives the keyboard back.
+    tab.just_shown = true;
+}
+
+/// Replaces the current match and goes to the next one, or replaces all of them.
+fn replace(ctx: &egui::Context, tab: &mut OpenTab, all: bool) {
+    let needle_len = search_highlight::search_needle(true, &tab.search_query).len();
+    let matches = std::mem::take(&mut tab.search_matches);
+    let Some(editor) = tab.editor.as_mut().filter(|_| !matches.is_empty()) else {
+        return;
+    };
+    let current = tab.search_idx.min(matches.len() - 1);
+    let chosen = if all {
+        &matches
+    } else {
+        &matches[current..=current]
+    };
+    let edit = replace_matches(&editor.text, chosen, needle_len, &tab.replace_with);
+    editor_view::apply_edit(ctx, editor_view::editor_id(tab.id), &mut editor.text, edit);
+    editor.edited();
+    recompute_search_matches(tab);
+    if !all {
+        let after = matches[current] + tab.replace_with.len();
+        let next = tab.search_matches.iter().position(|&at| at >= after);
+        tab.go_to_match(next.unwrap_or(0));
+    }
+}
+
+/// Enter in a field of the find bar: forward, or backward with Shift. Taken before the
+/// field sees it, because it would let go of the keyboard.
+fn take_enter(ctx: &egui::Context, id: Id) -> Option<bool> {
+    if !ctx.memory(|m| m.has_focus(id)) {
+        return None;
+    }
+    ctx.input_mut(|i| {
+        if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+            Some(false)
+        } else {
+            i.consume_key(Modifiers::NONE, Key::Enter).then_some(true)
+        }
+    })
+}
+
 fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab) {
+    let ctx = ui.ctx().clone();
+    let (find, replacement) = (find_id(tab.id), replace_id(tab.id));
+    // Escape has already taken the keyboard from the field.
+    let was_typing =
+        ctx.memory(|m| m.had_focus_last_frame(find) || m.had_focus_last_frame(replacement));
+    if was_typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        close_search(tab);
+        return;
+    }
+    if let Some(forward) = take_enter(&ctx, find) {
+        tab.step_match(forward);
+    }
+    if take_enter(&ctx, replacement).is_some() {
+        replace(&ctx, tab, false);
+    }
+
+    let editing = tab.mode == TabMode::Edit && tab.editor.is_some();
     Frame::NONE
         .fill(theme::BG_HEADER)
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Find:").small());
                 let resp = ui.add(
                     TextEdit::singleline(&mut tab.search_query)
+                        .id(find)
                         .desired_width(240.0)
                         .hint_text("Text to find..."),
                 );
+                if std::mem::take(&mut tab.search_focus) {
+                    resp.request_focus();
+                    let mut state = TextEditState::load(&ctx, find).unwrap_or_default();
+                    let all = CCursorRange::select_all_str(&tab.search_query);
+                    state.cursor.set_char_range(Some(all));
+                    state.store(&ctx, find);
+                }
                 if resp.changed() {
                     recompute_search_matches(tab);
-                    tab.search_idx = 0;
-                    if let Some(&first) = tab.search_matches.first() {
-                        tab.scroll_to_row = Some(first);
-                    }
+                    tab.go_to_match(0);
+                }
+                if editing {
+                    ui.add(
+                        TextEdit::singleline(&mut tab.replace_with)
+                            .id(replacement)
+                            .desired_width(180.0)
+                            .hint_text("Replace with..."),
+                    );
                 }
 
                 let total = tab.search_matches.len();
@@ -934,26 +1035,34 @@ fn show_search_bar(ui: &mut Ui, tab: &mut OpenTab) {
                 ui.label(RichText::new(status).small().color(theme::TEXT_MUTED));
 
                 if total > 0 {
-                    if ui.button(RichText::new("Prev").small()).clicked() {
-                        tab.search_idx = if tab.search_idx == 0 {
-                            total - 1
-                        } else {
-                            tab.search_idx - 1
-                        };
-                        if let Some(&row) = tab.search_matches.get(tab.search_idx) {
-                            tab.scroll_to_row = Some(row);
-                        }
+                    let button = |ui: &mut Ui, text: &str, hint: &str| {
+                        ui.button(RichText::new(text).small())
+                            .on_hover_text(hint)
+                            .clicked()
+                    };
+                    if button(ui, "Prev", "Shift+Enter") {
+                        tab.step_match(false);
                     }
-                    if ui.button(RichText::new("Next").small()).clicked() {
-                        tab.search_idx = (tab.search_idx + 1) % total;
-                        if let Some(&row) = tab.search_matches.get(tab.search_idx) {
-                            tab.scroll_to_row = Some(row);
+                    if button(ui, "Next", "Enter") {
+                        tab.step_match(true);
+                    }
+                    if editing {
+                        let one = button(ui, "Replace", "Enter in the second field");
+                        let all = button(ui, "Replace all", "Ctrl+Z undoes all of them");
+                        if one || all {
+                            replace(&ctx, tab, all);
+                            // The editor gets the keyboard, for Ctrl+Z.
+                            tab.just_shown = true;
                         }
                     }
                 }
 
-                if ui.button(RichText::new("×").small()).clicked() {
-                    tab.search_open = false;
+                if ui
+                    .button(RichText::new("×").small())
+                    .on_hover_text("Close (Esc)")
+                    .clicked()
+                {
+                    close_search(tab);
                 }
             });
         });
@@ -1490,6 +1599,8 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::EditorBuffer;
+    use egui::Event;
 
     #[test]
     fn switching_the_diff_layout_recomputes_hunk_and_matches() {
@@ -1517,6 +1628,106 @@ mod tests {
         tab.show_split(false);
         assert_eq!(tab.current_hunk, 0);
         assert_eq!(tab.search_matches, vec![3], "the line moved down one row");
+    }
+
+    /// An editor holding `text`, with the find bar open on `query`.
+    fn finding(text: &str, query: &str) -> (egui::Context, OpenTab) {
+        let source = DiffSource::WorkingFile {
+            path: "a.rs".into(),
+        };
+        let mut tab = OpenTab::new_loading(1, "/w".into(), "w".into(), source, true);
+        tab.loading = false;
+        tab.editor = Some(EditorBuffer::from_text(text.to_owned()));
+        tab.search_query = query.to_owned();
+        let ctx = egui::Context::default();
+        toggle_search(&ctx, &mut tab);
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, Vec::new());
+        (ctx, tab)
+    }
+
+    fn draw(ctx: &egui::Context, tab: &mut OpenTab, events: Vec<Event>) {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            if std::mem::take(&mut tab.just_shown) {
+                give_keyboard(ui.ctx(), tab);
+            }
+            show_tab_body(ui, 0, tab, false, 13.0, &[], &mut Vec::new());
+        });
+        output.textures_delta.clear();
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    }
+
+    fn typed(text: &str) -> Vec<Event> {
+        vec![Event::Text(text.to_owned())]
+    }
+
+    fn text(tab: &OpenTab) -> &str {
+        &tab.editor.as_ref().unwrap().text
+    }
+
+    #[test]
+    fn matches_go_round_in_both_directions() {
+        let (_, mut tab) = finding("a b a a", "a");
+        tab.step_match(false);
+        assert_eq!((tab.search_idx, tab.scroll_to_row), (2, Some(6)));
+        tab.step_match(true);
+        assert_eq!((tab.search_idx, tab.scroll_to_row), (0, Some(0)));
+    }
+
+    #[test]
+    fn the_find_bar_is_used_from_the_keyboard() {
+        let (ctx, mut tab) = finding("one x\ntwo x\nthree x", "one");
+        draw(&ctx, &mut tab, typed("x"));
+        assert_eq!(tab.search_query, "x", "typing replaces the last search");
+        draw(&ctx, &mut tab, press(Key::Enter, Modifiers::NONE));
+        assert_eq!(tab.search_idx, 1);
+        draw(&ctx, &mut tab, press(Key::Enter, Modifiers::SHIFT));
+        draw(&ctx, &mut tab, press(Key::Enter, Modifiers::SHIFT));
+        assert_eq!(tab.search_idx, 2, "the field kept the keyboard");
+        draw(&ctx, &mut tab, press(Key::Escape, Modifiers::NONE));
+        assert!(!tab.search_open);
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, typed("y"));
+        assert_eq!(text(&tab), "one x\ntwo x\nthree xy", "from the match");
+    }
+
+    #[test]
+    fn replacing_goes_on_to_the_next_match() {
+        let (ctx, mut tab) = finding("a b a a", "a");
+        tab.replace_with = "aa".to_owned();
+        replace(&ctx, &mut tab, false);
+        assert_eq!(text(&tab), "aa b a a");
+        assert_eq!(tab.search_matches[tab.search_idx], 5, "not its own result");
+        replace(&ctx, &mut tab, false);
+        assert_eq!(text(&tab), "aa b aa a");
+    }
+
+    #[test]
+    fn replace_all_is_undone_at_once() {
+        let (ctx, mut tab) = finding("uno Uno ñ uno", "uno");
+        tab.replace_with = "dos".to_owned();
+        replace(&ctx, &mut tab, true);
+        assert_eq!(text(&tab), "dos dos ñ dos");
+        tab.just_shown = true;
+        draw(&ctx, &mut tab, Vec::new());
+        assert!(tab.search_matches.is_empty());
+        draw(&ctx, &mut tab, press(Key::Z, Modifiers::COMMAND));
+        assert_eq!(text(&tab), "uno Uno ñ uno");
+        draw(&ctx, &mut tab, Vec::new());
+        assert_eq!(tab.search_matches.len(), 3, "of the same length as before");
     }
 
     #[test]

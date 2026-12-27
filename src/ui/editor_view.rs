@@ -33,7 +33,6 @@ fn put_cursor(ctx: &egui::Context, id: Id, char_index: usize) {
     let cursor = CCursor::new(char_index);
     state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
     state.store(ctx, id);
-    ctx.memory_mut(|m| m.request_focus(id));
 }
 
 fn selection(state: &TextEditState) -> Option<Range<usize>> {
@@ -45,9 +44,8 @@ fn selection(state: &TextEditState) -> Option<Range<usize>> {
 pub fn apply_edit(ctx: &egui::Context, id: Id, text: &mut String, edit: Edit) {
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     let mut undoer = state.undoer();
-    if let Some(cursor) = state.cursor.char_range() {
-        undoer.add_undo(&(cursor, text.clone()));
-    }
+    let cursor = state.cursor.char_range().unwrap_or_default();
+    undoer.add_undo(&(cursor, text.clone()));
     *text = edit.text;
     let selected = CCursorRange::two(
         CCursor::new(edit.selection.start),
@@ -247,6 +245,10 @@ pub fn show_editor_view(
             let mut scroll = ScrollArea::both()
                 .id_salt(("editor_scroll", tab.id))
                 .auto_shrink([false, false]);
+            // The find bar keeps the keyboard; once it closes, writing goes on from here.
+            if let Some(found) = fresh_jump.and_then(|at| editor.text.get(..at + needle.len())) {
+                put_cursor(ui.ctx(), editor_id(tab.id), found.chars().count());
+            }
             if let Some(offset) = jump {
                 let y = search_highlight::line_fraction(&editor.text, offset) * *content_h;
                 *target_y = Some(y);
@@ -255,6 +257,7 @@ pub fn show_editor_view(
             if let Some(line) = goto {
                 let (char_index, row) = line_start(&editor.text, line);
                 put_cursor(ui.ctx(), editor_id(tab.id), char_index);
+                ui.memory_mut(|m| m.request_focus(editor_id(tab.id)));
                 let font = FontId::monospace(font_size);
                 let y = row as f32 * ui.fonts_mut(|f| f.row_height(&font));
                 scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.35).max(0.0));

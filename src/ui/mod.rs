@@ -368,6 +368,8 @@ pub struct EditorBuffer {
     pub saved_text: String,
     pub dirty: bool,
     pub line_count: usize,
+    /// Goes up with every change, so what was computed from the text can tell it is old.
+    revision: u64,
     pub gutter: String,
     /// The version in git it is compared against; None when there is none.
     pub base: Option<String>,
@@ -399,6 +401,7 @@ impl EditorBuffer {
             text,
             dirty: false,
             line_count: 1,
+            revision: 0,
             gutter: String::new(),
             base,
             windows_lines,
@@ -422,7 +425,8 @@ impl EditorBuffer {
         if self.dirty || same {
             self.base = fresh.base;
         } else {
-            *self = fresh;
+            let revision = self.revision + 1;
+            *self = Self { revision, ..fresh };
         }
     }
 
@@ -447,15 +451,15 @@ impl EditorBuffer {
 
     /// After the text changed.
     pub fn edited(&mut self) {
+        self.revision += 1;
         self.dirty = self.text != self.saved_text;
         self.rebuild_gutter();
     }
 
     pub fn revert(&mut self) {
         self.text = self.saved_text.clone();
-        self.dirty = false;
         self.cache.cached_galley = None;
-        self.rebuild_gutter();
+        self.edited();
     }
 
     pub fn rebuild_gutter(&mut self) {
@@ -562,11 +566,14 @@ pub struct OpenTab {
     pub goto_line: Option<usize>,
     pub search_open: bool,
     pub search_query: String,
+    /// The find bar takes the keyboard the next time it is drawn.
+    pub search_focus: bool,
+    pub replace_with: String,
     pub search_matches: Vec<usize>,
     pub search_idx: usize,
     /// What the matches were computed against (see `search_key`); Diff counts rows,
     /// Edit/Preview byte offsets.
-    pub search_key: (TabMode, usize),
+    pub search_key: (TabMode, u64),
     /// A jump whose estimated position showed no match; retried once with fresh layout.
     pub search_jump_retry: Option<usize>,
     /// Content-space y of the current match in Edit/Preview, which have no rows to jump to.
@@ -631,6 +638,8 @@ impl OpenTab {
             goto_line: None,
             search_open: false,
             search_query: String::new(),
+            search_focus: false,
+            replace_with: String::new(),
             search_matches: Vec::new(),
             search_idx: 0,
             search_key: (TabMode::Diff, 0),
@@ -653,16 +662,17 @@ impl OpenTab {
 
     /// Changes when the searched content does: the mode, or the length of its text.
     /// An edit that keeps the length is missed, which only leaves a stale count.
-    pub fn search_key(&self) -> (TabMode, usize) {
-        let len = match self.mode {
-            TabMode::Edit => self.editor.as_ref().map_or(0, |e| e.text.len()),
-            TabMode::Preview => self.markdown_source().map_or(0, str::len),
-            TabMode::Diff => self
-                .doc
-                .as_ref()
-                .map_or(0, |d| d.rows.len() + d.inline_rows.len()),
+    pub fn search_key(&self) -> (TabMode, u64) {
+        let version = match self.mode {
+            TabMode::Edit => self.editor.as_ref().map_or(0, |e| e.revision),
+            TabMode::Preview => self.markdown_source().map_or(0, str::len) as u64,
+            TabMode::Diff => {
+                self.doc
+                    .as_ref()
+                    .map_or(0, |d| d.rows.len() + d.inline_rows.len()) as u64
+            }
         };
-        (self.mode, len)
+        (self.mode, version)
     }
 
     /// Asks for a fresh load, dropping the one in progress: it may predate the reason.
@@ -685,6 +695,23 @@ impl OpenTab {
 
     pub fn is_dirty(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.dirty)
+    }
+
+    /// Goes to the next match, or the previous one, around the ends.
+    pub fn step_match(&mut self, forward: bool) {
+        let total = self.search_matches.len();
+        if total == 0 {
+            return;
+        }
+        let step = if forward { 1 } else { total - 1 };
+        self.go_to_match((self.search_idx.min(total - 1) + step) % total);
+    }
+
+    pub fn go_to_match(&mut self, idx: usize) {
+        if let Some(&position) = self.search_matches.get(idx) {
+            self.search_idx = idx;
+            self.scroll_to_row = Some(position);
+        }
     }
 
     pub fn step_hunk(&mut self, forward: bool) {
