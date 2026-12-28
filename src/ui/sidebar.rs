@@ -22,6 +22,9 @@ use crate::worker::GitActionKind;
 /// Rows drawn per directory. The tree is not virtualized, so a huge folder
 /// (`node_modules`) would otherwise be laid out in full on every frame.
 const MAX_TREE_ROWS_PER_DIR: usize = 300;
+/// Room for a repository card's header with all it can show; narrower, its buttons were
+/// cut off.
+pub const MIN_SIDEBAR_WIDTH: f32 = 300.0;
 
 /// What a file tree needs to know to draw its rows and route clicks.
 struct TreeCtx<'a> {
@@ -55,7 +58,7 @@ pub fn show_sidebar(
     let resp = egui::Panel::left("sidebar")
         .resizable(true)
         .default_size(*sidebar_width)
-        .size_range(240.0..=680.0)
+        .size_range(MIN_SIDEBAR_WIDTH..=680.0)
         .frame(frame)
         .show(ui, |ui| {
             let panel_rect = ui.max_rect();
@@ -619,7 +622,10 @@ fn show_terminal_row(
                 );
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT));
+                ui.add(
+                    Label::new(RichText::new(place).size(12.0).color(theme::TEXT_BRIGHT))
+                        .truncate(),
+                );
                 let program = terminal
                     .foreground
                     .as_ref()
@@ -675,12 +681,7 @@ fn show_workspace_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let name = workspace
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| workspace.display().to_string());
-                ui.label(RichText::new(name).color(theme::TEXT_BRIGHT));
-                ui.label(RichText::new("workspace").small().color(theme::TEXT_MUTED));
+                // Buttons first, so a long folder name is cut instead of pushing them out.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icons::glyph_button(
                         ui,
@@ -695,6 +696,19 @@ fn show_workspace_card(
                     }
                     terminal_button(ui, workspace, commands);
                     show_agent_badge(ui, workspace_agents);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let name = workspace
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| workspace.display().to_string());
+                        ui.add(
+                            Label::new(RichText::new(name).color(theme::TEXT_BRIGHT)).truncate(),
+                        );
+                        ui.add(
+                            Label::new(RichText::new("workspace").small().color(theme::TEXT_MUTED))
+                                .truncate(),
+                        );
+                    });
                 });
             });
         });
@@ -1429,6 +1443,47 @@ mod tests {
             height: content.height(),
             widgets,
         }
+    }
+
+    #[test]
+    fn a_full_card_header_fits_the_narrowest_sidebar() {
+        let agent = |address: &str| -> Terminal {
+            let terminal: Terminal = serde_json::from_value(serde_json::json!({
+                "address": address, "cwd": "/app", "state": "live", "argv": ["claude"],
+            }))
+            .unwrap();
+            Terminal {
+                inferred: Some(AgentState::Working),
+                ..terminal
+            }
+        };
+        let agents = [agent("t1"), agent("t2")];
+        let mut repo = repo_with_changes(40);
+        repo.entry.name = "a-repository-with-a-long-name".to_owned();
+        repo.entry.status.ahead = 12;
+        repo.entry.status.behind = 130;
+        let ctx = Context::default();
+        theme::apply_theme(&ctx);
+        let mut needed = 0.0;
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 400.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let header = ui.vertical(|ui| {
+                    show_repo_card_header(ui, &mut repo, &agents, &mut Vec::new());
+                });
+                needed = header.response.rect.width();
+            });
+            output.textures_delta.clear();
+        }
+        // The panel's and the card's margins and borders, and the scroll bar.
+        let around = 2.0 * 10.0 + 2.0 * 9.0 + 8.0 + 6.0;
+        assert!(
+            needed + around <= MIN_SIDEBAR_WIDTH,
+            "the header needs {needed}"
+        );
     }
 
     #[test]

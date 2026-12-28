@@ -126,7 +126,9 @@ impl AppConfig {
             },
         };
         cfg.font_size = cfg.font_size.clamp(10.0, 22.0);
-        cfg.sidebar_width = cfg.sidebar_width.clamp(220.0, 720.0);
+        cfg.sidebar_width = cfg
+            .sidebar_width
+            .clamp(crate::ui::sidebar::MIN_SIDEBAR_WIDTH, 680.0);
         cfg.history_height = cfg.history_height.clamp(120.0, 600.0);
         cfg
     }

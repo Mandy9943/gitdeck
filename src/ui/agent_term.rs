@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, Context, CursorIcon, Event, EventFilter, FontId, Id, Key, Modifiers, OpenUrl,
-    PointerButton, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, Event, EventFilter, FontId, Id, Key, Modifiers,
+    MouseWheelUnit, OpenUrl, PointerButton, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
+    TouchPhase, Ui, pos2, vec2,
 };
 use gitdeck::herdr::attach::{AttachSession, AttachState};
 use gitdeck::herdr::endpoint;
@@ -218,7 +219,7 @@ pub fn show_terminal(
         forward_input(ui, term);
     }
     let wheel_px = if response.hovered() {
-        ui.input(|i| i.smooth_scroll_delta.y)
+        ui.input(|i| wheel_delta(i, LINES_PER_NOTCH * cell_h))
     } else {
         0.0
     };
@@ -709,6 +710,33 @@ impl WheelSpeed {
     }
 }
 
+/// As in most terminals, whatever the font size.
+const LINES_PER_NOTCH: f32 = 3.0;
+
+/// What the wheel moved this frame, in points, up positive; a notch is `notch_px`. Not egui's smoothed delta:
+/// that spreads a notch over several frames, and a terminal moving whole lines turns
+/// it into a slow crawl that also keeps the speed-up from kicking in. Ctrl+wheel zooms.
+fn wheel_delta(input: &egui::InputState, notch_px: f32) -> f32 {
+    input
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MouseWheel {
+                unit,
+                delta,
+                phase: TouchPhase::Move,
+                modifiers,
+                ..
+            } if !modifiers.command => Some(match unit {
+                MouseWheelUnit::Point => delta.y,
+                MouseWheelUnit::Line => delta.y * notch_px,
+                MouseWheelUnit::Page => delta.y * input.viewport_rect().height(),
+            }),
+            _ => None,
+        })
+        .sum()
+}
+
 /// Whole steps of `step_px` in `delta_px` (up is positive), carrying the remainder.
 fn wheel_steps(rest: &mut f32, delta_px: f32, step_px: f32) -> i32 {
     *rest += delta_px / step_px;
@@ -928,6 +956,24 @@ mod tests {
         let pager = screen_after("\x1b[?1049h\x1b[?1h");
         assert!(wheel_goes_to_program(pager.screen()));
         assert_eq!(wheel_bytes(pager.screen(), -1, (0, 0)), b"\x1bOB");
+    }
+
+    #[test]
+    fn a_wheel_notch_scrolls_at_once() {
+        let wheel = |unit, y, modifiers| Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, y),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        };
+        let mut input = egui::InputState::default();
+        input.events = vec![
+            wheel(MouseWheelUnit::Line, 1.0, Modifiers::NONE),
+            wheel(MouseWheelUnit::Point, -10.0, Modifiers::NONE),
+            wheel(MouseWheelUnit::Line, 5.0, Modifiers::COMMAND),
+        ];
+        assert_eq!(wheel_delta(&input, 40.0), 30.0, "all of it, and no zoom");
     }
 
     #[test]
