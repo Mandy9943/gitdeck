@@ -25,6 +25,11 @@ impl GitDeckApp {
                     );
                     self.apply_discovered_repos(&root, repos);
                     self.refresh_workspace_tree();
+                    if let Some((file_gen, file)) = self.pending_file.take()
+                        && file_gen == generation
+                    {
+                        self.open_workspace_file(file, false);
+                    }
                     need_watcher_sync = true;
                 }
                 WorkerEvent::RepoStatusLoaded {
