@@ -71,7 +71,10 @@ pub struct Target {
 
 pub fn target(path: &Path) -> Target {
     if path.is_dir() {
-        return Target { workspace: path.to_path_buf(), file: None };
+        return Target {
+            workspace: path.to_path_buf(),
+            file: None,
+        };
     }
     let folder = path.parent().unwrap_or(path);
     // `.git` is a folder in a clone and a file in a worktree or submodule.
@@ -176,8 +179,20 @@ mod tests {
         let loose = target(&docs.join("notes.md"));
         std::fs::remove_dir_all(&root).unwrap();
         assert!(matches!(parsed, Ok(Action::Open { path: Some(_), .. })));
-        assert_eq!(in_repo, Target { workspace: root.clone(), file: Some("docs/notes.md".into()) });
-        assert_eq!(loose, Target { workspace: docs, file: Some("notes.md".into()) });
+        assert_eq!(
+            in_repo,
+            Target {
+                workspace: root.clone(),
+                file: Some("docs/notes.md".into())
+            }
+        );
+        assert_eq!(
+            loose,
+            Target {
+                workspace: docs,
+                file: Some("notes.md".into())
+            }
+        );
     }
 
     #[test]
